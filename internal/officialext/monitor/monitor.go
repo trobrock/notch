@@ -25,6 +25,8 @@ const (
 	maxOutput         = 16000
 	maxCompleted      = 25
 	lifecycleHookWait = 5 * time.Second
+	kindTask          = "task"
+	kindService       = "service"
 	waitGuidance      = "Continue other useful work if available. Otherwise, do not call sleep or poll for status; finish your response and the monitor notification will continue the agent automatically."
 )
 
@@ -38,18 +40,18 @@ type state struct {
 }
 
 type Monitor struct {
-	ID, Name, Command, Trigger, Status, Pattern, Prompt string
-	StartedAt                                           time.Time
-	CompletedAt                                         time.Time
-	UpdatedAt                                           time.Time
-	output                                              *lockedBuffer
-	ExitCode                                            int
-	Output                                              string
-	DeliveryError                                       string
-	cmd                                                 *exec.Cmd
-	cancel                                              context.CancelFunc
-	triggered                                           bool
-	stopOnTrigger                                       bool
+	ID, Name, Kind, Command, Trigger, Status, Pattern, Prompt string
+	StartedAt                                                 time.Time
+	CompletedAt                                               time.Time
+	UpdatedAt                                                 time.Time
+	output                                                    *lockedBuffer
+	ExitCode                                                  int
+	Output                                                    string
+	DeliveryError                                             string
+	cmd                                                       *exec.Cmd
+	cancel                                                    context.CancelFunc
+	triggered                                                 bool
+	stopOnTrigger                                             bool
 }
 
 // active is called while holding state.mu. A trigger need not stop the process.
@@ -60,6 +62,7 @@ func (m *Monitor) active() bool {
 type commandInput struct {
 	Command        string `json:"command"`
 	Name           string `json:"name,omitempty"`
+	Kind           string `json:"kind,omitempty"`
 	Trigger        string `json:"trigger,omitempty"`
 	Pattern        string `json:"pattern,omitempty"`
 	TimeoutSeconds int    `json:"timeoutSeconds,omitempty"`
@@ -86,6 +89,7 @@ func (s *state) commandTool() extension.Tool {
 		Name: "monitor_command", Description: "Run a long-running shell command in the background and notify the agent when it exits, times out, or output matches a regex. Do not use sleep or polling to wait for it; the notification continues the agent automatically.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 			"command": map[string]any{"type": "string", "minLength": 1}, "name": map[string]any{"type": "string"},
+			"kind":    map[string]any{"type": "string", "enum": []string{kindTask, kindService}, "default": kindTask, "description": "Use task (default) for work that should finish, such as an export or tests. Use service for a long-lived process such as a dev server that should not keep the agent marked Working. Notifications are unchanged."},
 			"trigger": map[string]any{"type": "string", "enum": []string{"exit", "output_match", "timeout"}},
 			"pattern": map[string]any{"type": "string"}, "timeoutSeconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 86400},
 			"stopOnTrigger": map[string]any{"type": "boolean"}, "prompt": map[string]any{"type": "string"},
@@ -102,7 +106,7 @@ func (s *state) commandTool() extension.Tool {
 		s.mu.Lock()
 		id, name, status, command, trigger := monitor.ID, monitor.Name, monitor.Status, monitor.Command, monitor.Trigger
 		s.mu.Unlock()
-		return extension.ToolResult{Content: fmt.Sprintf("Started monitor %s: %s. The agent will be notified when %s triggers. %s", id, name, trigger, waitGuidance), Details: map[string]any{"id": id, "status": status, "command": command, "trigger": trigger}}, nil
+		return extension.ToolResult{Content: fmt.Sprintf("Started monitor %s: %s. The agent will be notified when %s triggers. %s", id, name, trigger, waitGuidance), Details: map[string]any{"id": id, "status": status, "command": command, "trigger": trigger, "kind": input.Kind}}, nil
 	}}
 }
 
@@ -169,7 +173,7 @@ func (s *state) githubTool() extension.Tool {
 		s.mu.Lock()
 		id, monitorName, status, command := monitor.ID, monitor.Name, monitor.Status, monitor.Command
 		s.mu.Unlock()
-		return extension.ToolResult{Content: fmt.Sprintf("Started GitHub PR checks monitor %s: %s. %s", id, monitorName, waitGuidance), Details: map[string]any{"id": id, "status": status, "command": command}}, nil
+		return extension.ToolResult{Content: fmt.Sprintf("Started GitHub PR checks monitor %s: %s. %s", id, monitorName, waitGuidance), Details: map[string]any{"id": id, "status": status, "command": command, "kind": kindTask}}, nil
 	}}
 }
 
@@ -243,6 +247,12 @@ func decodeCommand(raw json.RawMessage) (commandInput, error) {
 	if input.Command == "" {
 		return input, errors.New("command must not be empty")
 	}
+	if input.Kind == "" {
+		input.Kind = kindTask
+	}
+	if input.Kind != kindTask && input.Kind != kindService {
+		return input, fmt.Errorf("invalid kind %q", input.Kind)
+	}
 	if input.Trigger == "" {
 		input.Trigger = "exit"
 	}
@@ -281,7 +291,7 @@ func (s *state) startArgv(name, command string, args []string, prompt string) (*
 		cancel()
 		return nil, fmt.Errorf("start monitor: %w", err)
 	}
-	m := &Monitor{ID: id, Name: name, Command: strings.Join(append([]string{command}, args...), " "), Trigger: "exit", Prompt: prompt, Status: "running", StartedAt: time.Now(), output: &output, cmd: cmd, cancel: cancel}
+	m := &Monitor{ID: id, Name: name, Kind: kindTask, Command: strings.Join(append([]string{command}, args...), " "), Trigger: "exit", Prompt: prompt, Status: "running", StartedAt: time.Now(), output: &output, cmd: cmd, cancel: cancel}
 	s.mu.Lock()
 	s.monitors[id] = m
 	s.mu.Unlock()
@@ -310,7 +320,7 @@ func (s *state) start(input commandInput) (*Monitor, error) {
 		cancel()
 		return nil, fmt.Errorf("start monitor: %w", err)
 	}
-	m := &Monitor{ID: id, Name: input.Name, Command: input.Command, Trigger: input.Trigger, Pattern: input.Pattern, Prompt: input.Prompt, Status: "running", StartedAt: time.Now(), output: &output, cmd: cmd, cancel: cancel, stopOnTrigger: input.StopOnTrigger}
+	m := &Monitor{ID: id, Name: input.Name, Kind: input.Kind, Command: input.Command, Trigger: input.Trigger, Pattern: input.Pattern, Prompt: input.Prompt, Status: "running", StartedAt: time.Now(), output: &output, cmd: cmd, cancel: cancel, stopOnTrigger: input.StopOnTrigger}
 	if m.Name == "" {
 		m.Name = input.Command
 	}
@@ -544,6 +554,9 @@ func (s *state) list(input listInput, since time.Time) (extension.ToolResult, er
 			continue
 		}
 		line := fmt.Sprintf("%s [%s] %s", m.ID, m.Status, m.Name)
+		if m.Kind == kindService {
+			line += " (service)"
+		}
 		if m.DeliveryError != "" {
 			line += "\nWake-up delivery failed: " + m.DeliveryError
 		}
@@ -602,6 +615,7 @@ func monitorPayload(m *Monitor) map[string]any {
 	payload := map[string]any{
 		"id":         m.ID,
 		"name":       m.Name,
+		"kind":       m.Kind,
 		"command":    m.Command,
 		"trigger":    m.Trigger,
 		"status":     m.Status,

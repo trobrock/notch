@@ -226,6 +226,7 @@ An interactive invocation uses the fullscreen TUI when both stdin and stdout are
 
 - `read` defaults to 200 lines. Truncated pages include the next `offset`; set `limit` explicitly for larger reads.
 - Recursive `grep` skips nested `.git` directories and files with NUL bytes in their first 8 KiB. Use `includeGit` or `includeBinary` to opt in; an explicit `.git` path is searched without `includeGit`.
+- `monitor_command` defaults to `kind: "task"` for work that should finish, such as an export. Use `kind: "service"` for a long-lived dev server that should not keep the agent marked Working. Both kinds remain visible and notify the agent as usual.
 - `list_monitors` defaults to active summaries. Set `status: "all"` for retained completed monitors, or `id` for one monitor. `includeOutput: true` requires `id`. Pass a returned `Snapshot` timestamp as `since` to see only changed statuses/output; this is not a durable change log and excludes pruned monitors. Completion notifications resume the agent automatically—do not poll. Command monitors watch process exits and output writes without an idle polling timer.
 - Repeated `skill` loads return an acknowledgment only while the identical full instructions remain in the model's current context. Truncation, compaction, reset, or context-hook removal allows a full reload. Session history is unchanged.
 - Read-only subagents support `read,grep,find,ls`. `bash` is write-capable even when intended for inspection; set `allowWriteTools=true` to authorize write-capable tools for that helper invocation.
