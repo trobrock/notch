@@ -228,21 +228,24 @@ monitor plus a snapshot of monitors that are still running:
   "monitor": {
     "id": "mon-1",
     "name": "tests",
+    "kind": "task",
     "command": "make test",
     "trigger": "exit",
     "status": "running",
     "started_at": "2026-05-20T12:00:00Z"
   },
   "active": true,
-  "monitors": [{"id":"mon-1","name":"tests","command":"make test","trigger":"exit","status":"running","started_at":"2026-05-20T12:00:00Z"}]
+  "monitors": [{"id":"mon-1","name":"tests","kind":"task","command":"make test","trigger":"exit","status":"running","started_at":"2026-05-20T12:00:00Z"}]
 }
 ```
 
 On `monitor_end`, `monitor.status` is `completed`, `failed`, or `cancelled` and
 also includes `completed_at` and `exit_code`. `active` and `monitors` describe
 the remaining running monitors, so extensions can publish external activity
-state without maintaining their own monitor registry. These observational hooks
-are best-effort: failures are reported as warnings and do not change monitor
+state without maintaining their own monitor registry. Both kinds count as
+running. To show whether an agent is working, ignore monitors with
+`kind: "service"`; `task` is the default, including for GitHub PR checks. These
+observational hooks are best-effort: failures are reported as warnings and do not change monitor
 behavior.
 
 ### `message_end`

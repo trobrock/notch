@@ -110,7 +110,7 @@ func TestMonitorLifecycleHooks(t *testing.T) {
 		t.Fatalf("monitor_start active = %#v", startEvent["active"])
 	}
 	startMonitor, _ := startEvent["monitor"].(map[string]any)
-	if startMonitor["id"] != "mon-1" || startMonitor["status"] != "running" {
+	if startMonitor["id"] != "mon-1" || startMonitor["status"] != "running" || startMonitor["kind"] != kindTask {
 		t.Fatalf("monitor_start monitor = %#v", startMonitor)
 	}
 	if monitors, _ := startEvent["monitors"].([]map[string]any); len(monitors) != 1 {
@@ -123,7 +123,7 @@ func TestMonitorLifecycleHooks(t *testing.T) {
 			t.Fatalf("monitor_end active = %#v", endEvent["active"])
 		}
 		endMonitor, _ := endEvent["monitor"].(map[string]any)
-		if endMonitor["id"] != "mon-1" || endMonitor["status"] != "completed" {
+		if endMonitor["id"] != "mon-1" || endMonitor["status"] != "completed" || endMonitor["kind"] != kindTask {
 			t.Fatalf("monitor_end monitor = %#v", endMonitor)
 		}
 		if endMonitor["completed_at"] == nil {
@@ -131,6 +131,44 @@ func TestMonitorLifecycleHooks(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("monitor_end hook was not emitted")
+	}
+}
+
+func TestServiceMonitorLifecycle(t *testing.T) {
+	r, h := setup(t)
+	started := make(chan map[string]any, 1)
+	ended := make(chan map[string]any, 1)
+	r.On("monitor_start", "test", func(_ context.Context, event map[string]any) (map[string]any, error) {
+		started <- event
+		return nil, nil
+	})
+	r.On("monitor_end", "test", func(_ context.Context, event map[string]any) (map[string]any, error) {
+		ended <- event
+		return nil, nil
+	})
+	tool, _ := r.Tool("monitor_command")
+	result, err := tool.Execute(context.Background(), json.RawMessage(`{"command":"printf done","name":"dev server","kind":"service"}`), nil)
+	if err != nil || result.Details["kind"] != kindService {
+		t.Fatalf("start service: result=%#v err=%v", result, err)
+	}
+	start := <-started
+	monitors, _ := start["monitors"].([]map[string]any)
+	if start["active"] != true || len(monitors) != 1 || monitors[0]["kind"] != kindService {
+		t.Fatalf("service missing from running snapshot: %#v", start)
+	}
+	select {
+	case end := <-ended:
+		if m := end["monitor"].(map[string]any); m["kind"] != kindService || m["status"] != "completed" {
+			t.Fatalf("unexpected service completion: %#v", end)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("service did not complete")
+	}
+	waitFor(t, func() bool { h.mu.Lock(); defer h.mu.Unlock(); return len(h.followups) == 1 })
+	list, _ := r.Tool("list_monitors")
+	listed, err := list.Execute(context.Background(), json.RawMessage(`{"id":"mon-1"}`), nil)
+	if err != nil || !strings.Contains(listed.Content, "dev server (service)") {
+		t.Fatalf("list service: result=%#v err=%v", listed, err)
 	}
 }
 
@@ -172,7 +210,7 @@ func TestMonitorOutputMatch(t *testing.T) {
 }
 
 func TestMonitorValidation(t *testing.T) {
-	for _, raw := range []string{`{}`, `{"command":" "}`, `{"command":"x","trigger":"bad"}`, `{"command":"x","trigger":"output_match"}`, `{"command":"x","pattern":"["}`, `{"command":"x","trigger":"timeout"}`} {
+	for _, raw := range []string{`{}`, `{"command":" "}`, `{"command":"x","kind":"bad"}`, `{"command":"x","trigger":"bad"}`, `{"command":"x","trigger":"output_match"}`, `{"command":"x","pattern":"["}`, `{"command":"x","trigger":"timeout"}`} {
 		if _, err := decodeCommand(json.RawMessage(raw)); err == nil {
 			t.Fatalf("decode(%s) succeeded", raw)
 		}
