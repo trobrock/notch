@@ -248,6 +248,11 @@ running. To show whether an agent is working, ignore monitors with
 observational hooks are best-effort: failures are reported as warnings and do not change monitor
 behavior.
 
+The GitHub PR checks monitor retries when `gh` reports that no checks have
+appeared yet. It waits up to two minutes for checks to appear, then reports an
+unknown check result rather than treating an empty rollup as a pass or a CI
+failure. Once checks appear, normal `gh pr checks --watch` behavior applies.
+
 ### `message_end`
 
 Runs after each assistant message has been appended to durable history, including messages that request tools:
