@@ -24,11 +24,13 @@ Before editing, read every existing applicable config file. Do not replace unrel
 
 ## Main config shape
 
+Replace the model placeholders with IDs from `notch models openai-codex` before using this example, or omit the model keys to keep the defaults.
+
 ```json
 {
   "provider": "openai-codex",
-  "model": "gpt-5.6-sol",
-  "explore_model": "openai-codex/gpt-5.4-mini",
+  "model": "<model-id>",
+  "explore_model": "openai-codex/<explore-model-id>",
   "base_url": "",
   "max_tokens": 16384,
   "theme": "dark",

@@ -2,11 +2,13 @@ package monitor
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGithubMonitorBuildsSafeArgv(t *testing.T) {
@@ -48,4 +50,78 @@ func TestGithubMonitorValidatesInterval(t *testing.T) {
 	if _, err := tool.Execute(context.Background(), []byte(`{"intervalSeconds":5}`), nil); err == nil {
 		t.Fatal("invalid interval succeeded")
 	}
+}
+
+func TestGitHubChecksWaitForChecksToAppear(t *testing.T) {
+	for _, qualifier := range []string{"", "required "} {
+		t.Run("no "+qualifier+"checks", func(t *testing.T) {
+			gh := fakeGitHub(t, `
+if [ ! -e "$GH_ATTEMPT" ]; then
+  : > "$GH_ATTEMPT"
+  printf "no %schecks reported on the 'example' branch\n" "$GH_QUALIFIER" >&2
+  exit 1
+fi
+printf 'lint pass\n'
+`)
+			t.Setenv("GH_ATTEMPT", filepath.Join(t.TempDir(), "attempt"))
+			t.Setenv("GH_QUALIFIER", qualifier)
+			var output lockedBuffer
+			err, reason := runGitHubChecks(context.Background(), ".", gh, nil, time.Millisecond, 2*time.Second, &output)
+			if err != nil || reason != "process exited" || !strings.Contains(output.String(), "lint pass") {
+				t.Fatalf("err=%v reason=%q output=%q", err, reason, output.String())
+			}
+		})
+	}
+}
+
+func TestGitHubChecksNoChecksIsNotAPass(t *testing.T) {
+	gh := fakeGitHub(t, `printf "no checks reported on the 'example' branch\n" >&2; exit 1`)
+	var output lockedBuffer
+	err, reason := runGitHubChecks(context.Background(), ".", gh, nil, time.Millisecond, 10*time.Millisecond, &output)
+	if err == nil || !strings.Contains(reason, "check result is unknown") || !strings.Contains(output.String(), "no checks reported") {
+		t.Fatalf("err=%v reason=%q output=%q", err, reason, output.String())
+	}
+}
+
+func TestGitHubChecksDoNotRetryOtherFailures(t *testing.T) {
+	gh := fakeGitHub(t, `printf 'lint fail\n'; exit 1`)
+	var output lockedBuffer
+	err, reason := runGitHubChecks(context.Background(), ".", gh, nil, time.Millisecond, 2*time.Second, &output)
+	if err == nil || reason != "process exited" || output.String() != "lint fail\n" {
+		t.Fatalf("err=%v reason=%q output=%q", err, reason, output.String())
+	}
+}
+
+func TestGitHubChecksCanCancelWhileWaiting(t *testing.T) {
+	gh := fakeGitHub(t, `printf "no checks reported on the 'example' branch\n" >&2; exit 1`)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	var output lockedBuffer
+	go func() {
+		err, _ := runGitHubChecks(ctx, ".", gh, nil, time.Minute, 2*time.Minute, &output)
+		done <- err
+	}()
+	waitFor(t, func() bool { return strings.Contains(output.String(), "Waiting up to") })
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err=%v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("monitor did not stop after cancellation")
+	}
+}
+
+func fakeGitHub(t *testing.T, body string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("helper script uses sh")
+	}
+	name := filepath.Join(t.TempDir(), "gh")
+	if err := os.WriteFile(name, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return name
 }

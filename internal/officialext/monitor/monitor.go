@@ -112,7 +112,7 @@ func (s *state) commandTool() extension.Tool {
 
 func (s *state) githubTool() extension.Tool {
 	return extension.Tool{Source: Source, Definition: model.ToolDefinition{
-		Name: "monitor_github_pr_checks", Description: "Watch GitHub PR checks with gh and notify the agent when checks pass or fail. Do not use sleep or polling to wait for them; the notification continues the agent automatically.",
+		Name: "monitor_github_pr_checks", Description: "Watch GitHub PR checks with gh and notify the agent when checks pass or fail, or if no checks are reported before the wait expires. Do not use sleep or polling to wait for them; the notification continues the agent automatically.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 			"pr":   map[string]any{"type": "string", "description": "PR number, branch, or URL. Defaults to current branch."},
 			"repo": map[string]any{"type": "string", "description": "Repository in OWNER/REPO form."},
@@ -164,9 +164,9 @@ func (s *state) githubTool() extension.Tool {
 		}
 		prompt := input.Prompt
 		if prompt == "" {
-			prompt = "If checks failed, inspect the failure and fix it. If checks passed, summarize the status."
+			prompt = "If checks failed, inspect the failure and fix it. If checks passed, summarize the status. If no checks were reported before the wait expired, confirm CI is configured before deciding what to do next."
 		}
-		monitor, err := s.startArgv(name, "gh", args, prompt)
+		monitor, err := s.startGitHub(name, args, prompt, time.Duration(input.IntervalSeconds)*time.Second)
 		if err != nil {
 			return extension.ToolResult{}, err
 		}
@@ -274,31 +274,6 @@ func decodeCommand(raw json.RawMessage) (commandInput, error) {
 		return input, errors.New("timeoutSeconds must be between 1 and 86400")
 	}
 	return input, nil
-}
-
-func (s *state) startArgv(name, command string, args []string, prompt string) (*Monitor, error) {
-	s.mu.Lock()
-	s.next++
-	id := fmt.Sprintf("mon-%d", s.next)
-	s.mu.Unlock()
-	ctx, cancel := context.WithCancel(context.Background())
-	cmd := exec.CommandContext(ctx, command, args...)
-	process.ConfigureCommand(cmd)
-	cmd.Dir = s.cwd
-	var output lockedBuffer
-	cmd.Stdout, cmd.Stderr = &output, &output
-	if err := cmd.Start(); err != nil {
-		cancel()
-		return nil, fmt.Errorf("start monitor: %w", err)
-	}
-	m := &Monitor{ID: id, Name: name, Kind: kindTask, Command: strings.Join(append([]string{command}, args...), " "), Trigger: "exit", Prompt: prompt, Status: "running", StartedAt: time.Now(), output: &output, cmd: cmd, cancel: cancel}
-	s.mu.Lock()
-	s.monitors[id] = m
-	s.mu.Unlock()
-	s.render()
-	s.emitLifecycle("monitor_start", m)
-	go s.watch(m, &output, 0)
-	return m, nil
 }
 
 func (s *state) start(input commandInput) (*Monitor, error) {
