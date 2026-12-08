@@ -4,16 +4,16 @@
 [![Release](https://img.shields.io/github/v/release/trobrock/notch)](https://github.com/trobrock/notch/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Notch is a small coding agent distributed as a single Go binary. It has native adapters for Anthropic Messages, OpenAI Responses, ChatGPT's Codex Responses endpoint, and OpenRouter Chat Completions; it streams model output, executes tools, and stores conversations as append-only JSONL sessions. The OpenAI provider also works with a local Ollama server exposing its OpenAI-compatible Responses endpoint.
+Notch is a small coding agent distributed as a single Go binary. It has native adapters for Anthropic Messages, OpenAI Responses, ChatGPT's Codex Responses endpoint, and Chat Completions through OpenRouter or OpenCode Go; it streams model output, executes tools, and stores conversations as append-only JSONL sessions. The OpenAI provider also works with a local Ollama server exposing its OpenAI-compatible Responses endpoint.
 
 Notch is an MVP, not a drop-in reimplementation of [Pi](https://github.com/badlogic/pi-mono). It favors a dependency-light native core and portable extension protocols and does not embed a JavaScript runtime.
 
 ## What is included
 
-- Native Anthropic Messages, OpenAI and Codex Responses, and OpenRouter Chat Completions providers (no provider SDKs)
+- Native Anthropic Messages, OpenAI and Codex Responses, and Chat Completions providers (no provider SDKs)
 - Claude Pro/Max through the installed `claude` program (`claude-agent`), without reading Claude credentials
 - Provider OAuth for ChatGPT Plus/Pro (`openai-codex`), legacy Claude OAuth (`anthropic-claude-code`), and OpenRouter
-- API-key access for Anthropic, OpenAI, and OpenRouter, plus local Ollama through OpenAI Responses
+- API-key access for Anthropic, OpenAI, OpenRouter, and OpenCode Go, plus local Ollama through OpenAI Responses
 - Built-in `read`, `write`, `edit`, `bash`, `grep`, `find`, and `ls` tools with strict allow/exclude controls
 - Pi-style fullscreen TUI with searchable provider/model selection, themed Markdown, tool cards, streamed thinking summaries or a fallback thinking indicator, and a multiline composer, plus a line-oriented fallback for pipes
 - Streaming interactive and one-shot operation, including JSONL events and a Pi-compatible RPC subset
@@ -108,6 +108,14 @@ notch login openrouter
 notch --provider openrouter --model anthropic/claude-sonnet-4.5
 ```
 
+For an [OpenCode Go](docs/providers.md#opencode-go) subscription, set `OPENCODE_API_KEY` to an OpenCode Console API key and run:
+
+```sh
+notch --provider opencode-go
+```
+
+Kimi K3.1 Pro is the default. Run `notch models --refresh opencode-go` for the current catalog.
+
 For Claude Pro or Max, install Claude Code, sign in, and use the native Claude Agent provider. Notch launches `claude` through its stream-JSON agent protocol and never reads or copies the saved OAuth token:
 
 ```sh
@@ -141,7 +149,7 @@ When `base_url` is set, Notch does not require `OPENAI_API_KEY`. It sends reques
 ```text
 notch [flags] [prompt words...]
 
-  --provider string       openai-codex, claude-agent, anthropic-claude-code, openrouter, anthropic, or openai
+  --provider string       openai-codex, claude-agent, anthropic-claude-code, opencode-go, openrouter, anthropic, or openai
   --model, -m string      model ID
   --thinking string       off, minimal, low, medium, high, or xhigh
   --max-turns int         maximum model turns per run (0 is unlimited)

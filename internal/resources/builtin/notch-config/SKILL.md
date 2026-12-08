@@ -74,6 +74,7 @@ Supported provider names are:
 - `anthropic` for Anthropic API keys (`ANTHROPIC_API_KEY`);
 - `anthropic-claude-code` for the legacy direct Claude OAuth flow;
 - `openrouter`;
+- `opencode-go` (OpenCode Go subscription; set `OPENCODE_API_KEY` and run `notch models opencode-go`);
 - `openai` for OpenAI Responses-compatible APIs, including local Ollama setups.
 
 Model IDs are passed through to the provider. Do not guess that an account has access to a model; preserve a known working model unless the user asks to change it.

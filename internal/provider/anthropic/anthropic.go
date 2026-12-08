@@ -220,7 +220,10 @@ func thinkingBudget(level string, maxTokens int) int {
 	return desired
 }
 
-func isOpenAIReasoningSignature(signature string) bool {
+func isForeignReasoningSignature(signature string) bool {
+	if strings.HasPrefix(signature, "opencode-go:") {
+		return true
+	}
 	var item struct {
 		Type string `json:"type"`
 	}
@@ -249,9 +252,7 @@ func makeRequestForMode(req model.Request, oauthMode bool) wireRequest {
 		for _, block := range message.Content {
 			switch block.Type {
 			case "thinking":
-				// Anthropic requires its own opaque signature when replaying a
-				// thinking block. OpenAI reasoning items are display-only here.
-				if block.Signature != "" && !isOpenAIReasoningSignature(block.Signature) {
+				if block.Signature != "" && !isForeignReasoningSignature(block.Signature) {
 					content = append(content, struct {
 						Type      string `json:"type"`
 						Thinking  string `json:"thinking"`

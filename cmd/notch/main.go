@@ -130,7 +130,7 @@ func processExitCode(err error) int {
 func newRootFlagSet(opts *options) *flag.FlagSet {
 	flags := flag.NewFlagSet("notch", flag.ContinueOnError)
 	resume := optionalStringFlag{value: &opts.resumeSession, specified: &opts.resumeSpecified}
-	flags.StringVar(&opts.provider, "provider", "", "provider: openai-codex, claude-agent, anthropic-claude-code, openrouter, anthropic, or openai")
+	flags.StringVar(&opts.provider, "provider", "", "provider: openai-codex, claude-agent, anthropic-claude-code, opencode-go, openrouter, anthropic, or openai")
 	flags.StringVar(&opts.profile, "profile", "", "global routing profile name")
 	flags.StringVar(&opts.routingSnapshot, "routing-snapshot", "", "inherited non-secret routing snapshot (child processes)")
 	flags.BoolVar(&opts.showEffectiveSettings, "show-effective-settings", false, "print resolved non-secret settings as JSON and exit")
@@ -1069,7 +1069,13 @@ func configForProvider(base config.Config, providerName string) config.Config {
 
 func discoverModels(ctx context.Context, registry *modelregistry.Registry, base config.Config, store *credentials.Store, providerName string, force bool) ([]modelregistry.Entry, error) {
 	candidate := configForProvider(base, providerName)
-	instance, providerErr := makeProvider(ctx, candidate, store)
+	var instance model.Provider
+	var providerErr error
+	if candidate.Provider == "opencode-go" {
+		instance = openrouter.NewOpenCodeGo(openrouter.OpenCodeGoConfig{BaseURL: candidate.BaseURL, UserAgent: "notch/" + version})
+	} else {
+		instance, providerErr = makeProvider(ctx, candidate, store)
+	}
 	if providerErr != nil && normalizeProvider(providerName) == "openrouter" {
 		// OpenRouter's model catalog is public even when generation credentials
 		// have not been configured yet.
@@ -1354,6 +1360,19 @@ func makeProvider(ctx context.Context, cfg config.Config, store *credentials.Sto
 			return nil, err
 		}
 		return codex.New(codex.Config{Authorize: authorizer.Token, AccountID: credential.AccountID, BaseURL: cfg.BaseURL}), nil
+	case "opencode-go":
+		key := strings.TrimSpace(os.Getenv("OPENCODE_API_KEY"))
+		if cfg.CredentialRef != "" {
+			credential, err := resolveCredential(ctx, store, provider, credentialKey)
+			if err != nil {
+				return nil, err
+			}
+			key = strings.TrimSpace(credential.Access)
+		}
+		if key == "" {
+			return nil, errors.New("opencode-go: set OPENCODE_API_KEY to an OpenCode Console API key for your Go subscription")
+		}
+		return openrouter.NewOpenCodeGo(openrouter.OpenCodeGoConfig{APIKey: key, BaseURL: cfg.BaseURL, UserAgent: "notch/" + version}), nil
 	case "openrouter":
 		key := os.Getenv("OPENROUTER_API_KEY")
 		if cfg.CredentialRef != "" {
@@ -1384,7 +1403,7 @@ func makeProvider(ctx context.Context, cfg config.Config, store *credentials.Sto
 		}
 		return openai.New(openai.Config{APIKey: key, BaseURL: cfg.BaseURL}), nil
 	default:
-		return nil, fmt.Errorf("unsupported provider %q (use openai-codex, claude-agent, anthropic-claude-code, openrouter, anthropic, or openai)", cfg.Provider)
+		return nil, fmt.Errorf("unsupported provider %q (use openai-codex, claude-agent, anthropic-claude-code, opencode-go, openrouter, anthropic, or openai)", cfg.Provider)
 	}
 }
 
@@ -1454,7 +1473,7 @@ func rpcAPIForProvider(provider string) string {
 	switch normalizeProvider(provider) {
 	case "anthropic", "anthropic-claude-code", "claude-agent":
 		return "anthropic-messages"
-	case "openrouter":
+	case "openrouter", "opencode-go":
 		return "openai-completions"
 	case "openai-codex":
 		return "openai-codex-responses"
@@ -1501,6 +1520,8 @@ func defaultModelFor(provider string) string {
 	switch normalizeProvider(provider) {
 	case "openai-codex":
 		return "gpt-5.6-terra"
+	case "opencode-go":
+		return config.OpenCodeGoDefaultModel
 	case "openrouter":
 		return "anthropic/claude-sonnet-4.5"
 	case "claude-agent":

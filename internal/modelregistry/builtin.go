@@ -32,6 +32,11 @@ func Builtin(provider string) []Entry {
 			{ID: "opus", Name: "Claude Opus", ContextWindow: 200000, Reasoning: true},
 			{ID: "haiku", Name: "Claude Haiku", ContextWindow: 200000, Reasoning: true},
 		},
+		"opencode-go": {
+			{ID: "kimi-k3.1-pro", Name: "Kimi K3.1 Pro", ContextWindow: 1048576, Reasoning: true},
+			{ID: "glm-5.4", Name: "GLM-5.4", ContextWindow: 1000000, Reasoning: true},
+			{ID: "minimax-m4", Name: "MiniMax M4", ContextWindow: 1000000, Reasoning: true},
+		},
 		"openrouter": {
 			{ID: "anthropic/claude-sonnet-4.5", Name: "Claude Sonnet 4.5", ContextWindow: 1000000, Reasoning: true},
 			{ID: "openai/gpt-5", Name: "OpenAI GPT-5", ContextWindow: 400000, Reasoning: true},

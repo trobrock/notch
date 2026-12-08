@@ -699,6 +699,12 @@ func (a *Agent) ResetConversation(newSession *session.Session) (*session.Session
 			if err := old.AppendReset(); err != nil {
 				return nil, fmt.Errorf("reset conversation: %w", err)
 			}
+		} else {
+			key, err := newCacheKey(nil)
+			if err != nil {
+				return nil, fmt.Errorf("reset conversation: %w", err)
+			}
+			a.cacheKey = key
 		}
 		a.messages = nil
 		a.messageCount.Store(0)

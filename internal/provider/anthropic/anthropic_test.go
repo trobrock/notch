@@ -280,15 +280,17 @@ func TestThinkingStreamAndReplay(t *testing.T) {
 		t.Fatalf("thinking replay missing: %s", body)
 	}
 
-	foreign := makeRequest(model.Request{Messages: []model.Message{{Role: "assistant", Content: []model.Block{{
-		Type: "thinking", Text: "OpenAI summary", Signature: `{"type":"reasoning","encrypted_content":"cipher"}`,
-	}}}}, MaxTokens: 4096})
-	foreignBody, err := json.Marshal(foreign)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(foreignBody), `"type":"thinking"`) {
-		t.Fatalf("OpenAI reasoning signature replayed to Anthropic: %s", foreignBody)
+	for _, signature := range []string{`{"type":"reasoning","encrypted_content":"cipher"}`, "opencode-go:kimi-k3.1-pro"} {
+		foreign := makeRequest(model.Request{Messages: []model.Message{{Role: "assistant", Content: []model.Block{{
+			Type: "thinking", Text: "foreign summary", Signature: signature,
+		}}}}, MaxTokens: 4096})
+		foreignBody, err := json.Marshal(foreign)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(foreignBody), `"type":"thinking"`) {
+			t.Fatalf("foreign reasoning signature replayed to Anthropic: %s", foreignBody)
+		}
 	}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
