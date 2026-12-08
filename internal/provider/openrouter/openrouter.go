@@ -1,4 +1,3 @@
-// Package openrouter implements OpenRouter's OpenAI-compatible Chat Completions API.
 package openrouter
 
 import (
@@ -30,11 +29,13 @@ type Config struct {
 }
 
 type provider struct {
-	apiKey     string
-	baseURL    string
-	httpClient *http.Client
-	appName    string
-	referer    string
+	apiKey       string
+	baseURL      string
+	httpClient   *http.Client
+	appName      string
+	referer      string
+	goCatalogURL string
+	userAgent    string
 }
 
 var _ model.DiscoverableProvider = (*provider)(nil)
@@ -82,10 +83,11 @@ type streamOptions struct {
 }
 
 type wireMessage struct {
-	Role       string         `json:"role"`
-	Content    any            `json:"content"`
-	ToolCalls  []wireToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string         `json:"tool_call_id,omitempty"`
+	Role             string         `json:"role"`
+	Content          any            `json:"content"`
+	ToolCalls        []wireToolCall `json:"tool_calls,omitempty"`
+	ToolCallID       string         `json:"tool_call_id,omitempty"`
+	ReasoningContent string         `json:"reasoning_content,omitempty"`
 }
 
 type wireToolCall struct {
@@ -158,6 +160,10 @@ func openRouterExplicitCache(modelID, retention string) *wireCacheControl {
 }
 
 func makeRequest(req model.Request) wireRequest {
+	return makeRequestFor(req, false)
+}
+
+func makeRequestFor(req model.Request, goMode bool) wireRequest {
 	messages := make([]wireMessage, 0, len(req.Messages)+1)
 	if req.SystemPrompt != "" {
 		messages = append(messages, wireMessage{Role: "system", Content: req.SystemPrompt})
@@ -172,6 +178,10 @@ func makeRequest(req model.Request) wireRequest {
 					hasOutput = true
 					text, _ := out.Content.(string)
 					out.Content = text + block.Text
+				case "thinking":
+					if goMode && block.Signature == goReasoningSignature(req.Model) {
+						out.ReasoningContent += block.Text
+					}
 				case "tool_use", "function_call":
 					hasOutput = true
 					arguments := string(block.Arguments)
@@ -185,7 +195,7 @@ func makeRequest(req model.Request) wireRequest {
 				case "tool_result", "function_call_output":
 					// Tool outputs cannot be represented inside an assistant message.
 					if hasOutput {
-						messages = append(messages, out)
+						messages = appendAssistant(messages, out)
 						out = wireMessage{Role: "assistant"}
 						hasOutput = false
 					}
@@ -193,7 +203,7 @@ func makeRequest(req model.Request) wireRequest {
 				}
 			}
 			if hasOutput || len(message.Content) == 0 {
-				messages = append(messages, out)
+				messages = appendAssistant(messages, out)
 			}
 			continue
 		}
@@ -231,6 +241,10 @@ func makeRequest(req model.Request) wireRequest {
 		tools = append(tools, wireTool{Type: "function", Function: wireToolFunction{
 			Name: tool.Name, Description: tool.Description, Parameters: tool.InputSchema,
 		}})
+	}
+	if goMode {
+		return wireRequest{Model: req.Model, Messages: messages, Tools: tools,
+			MaxTokens: req.MaxTokens, Stream: true, StreamOptions: streamOptions{IncludeUsage: true}}
 	}
 	cacheControl := openRouterExplicitCache(req.Model, req.CacheRetention)
 	if cacheControl != nil {
@@ -275,6 +289,13 @@ func makeRequest(req model.Request) wireRequest {
 		SessionID: sessionID, PromptCacheKey: promptCacheKey,
 		PromptCacheRetention: promptCacheRetention, PromptCacheOptions: promptCacheOptions,
 	}
+}
+
+func appendAssistant(messages []wireMessage, message wireMessage) []wireMessage {
+	if len(message.ToolCalls) == 0 {
+		message.ReasoningContent = ""
+	}
+	return append(messages, message)
 }
 
 type streamToolCall struct {
@@ -326,6 +347,9 @@ type accumulatedCall struct {
 }
 
 func (p *provider) ListModels(ctx context.Context) ([]model.ModelInfo, error) {
+	if p.goCatalogURL != "" {
+		return p.listGoModels(ctx)
+	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, p.baseURL+"/models", nil)
 	if err != nil {
 		return nil, fmt.Errorf("openrouter: create model-list request: %w", err)
@@ -345,7 +369,7 @@ func (p *provider) ListModels(ctx context.Context) ([]model.ModelInfo, error) {
 	}
 	defer httpResp.Body.Close()
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		return nil, httpStatusError(httpResp)
+		return nil, httpStatusError(p.name(), httpResp)
 	}
 	var envelope struct {
 		Data []struct {
@@ -376,24 +400,37 @@ func (p *provider) ListModels(ctx context.Context) ([]model.ModelInfo, error) {
 }
 
 func (p *provider) Stream(ctx context.Context, req model.Request, onEvent func(model.StreamEvent)) (model.Response, error) {
+	goMode := p.goCatalogURL != ""
+	if goMode {
+		if !secureGoEndpoint(p.baseURL) {
+			return model.Response{}, errors.New("opencode-go: inference requires HTTPS or a loopback IP")
+		}
+		if strings.TrimSpace(req.CacheKey) == "" {
+			return model.Response{}, errors.New("opencode-go: a conversation session ID is required")
+		}
+	}
 	if !validReasoningLevel(req.ReasoningLevel) {
-		return model.Response{}, fmt.Errorf("openrouter: invalid reasoning level %q", req.ReasoningLevel)
+		return model.Response{}, fmt.Errorf("%s: invalid reasoning level %q", p.name(), req.ReasoningLevel)
 	}
 	var cleaned, repaired int
 	req.Messages, cleaned, repaired = model.CleanAndRepairMessages(req.Messages, model.ToolCallInputErrorMessage)
 	if cleaned != 0 || repaired != 0 {
-		log.Printf("warning: openrouter: cleaned %d invalid tool-call argument value and repaired %d missing result before encoding request", cleaned, repaired)
+		log.Printf("warning: %s: cleaned %d invalid tool-call argument value and repaired %d missing result before encoding request", p.name(), cleaned, repaired)
 	}
-	body, err := json.Marshal(makeRequest(req))
+	body, err := json.Marshal(makeRequestFor(req, goMode))
 	if err != nil {
-		return model.Response{}, fmt.Errorf("openrouter: encode request: %w", err)
+		return model.Response{}, fmt.Errorf("%s: encode request: %w", p.name(), err)
 	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/chat/completions", bytes.NewReader(body))
 	if err != nil {
-		return model.Response{}, fmt.Errorf("openrouter: create request: %w", err)
+		return model.Response{}, fmt.Errorf("%s: create request: %w", p.name(), err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
+	if goMode {
+		httpReq.Header.Set("User-Agent", p.userAgent)
+		httpReq.Header.Set("X-OpenCode-Session", req.CacheKey)
+	}
 	if p.apiKey != "" {
 		httpReq.Header.Set("Authorization", "Bearer "+p.apiKey)
 	}
@@ -409,17 +446,18 @@ func (p *provider) Stream(ctx context.Context, req model.Request, onEvent func(m
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return model.Response{}, ctxErr
 		}
-		return model.Response{}, fmt.Errorf("openrouter: send request: %w", err)
+		return model.Response{}, fmt.Errorf("%s: send request: %w", p.name(), err)
 	}
 	defer httpResp.Body.Close()
 	if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
-		return model.Response{}, httpStatusError(httpResp)
+		return model.Response{}, httpStatusError(p.name(), httpResp)
 	}
 
 	var result model.Response
 	var thinking, text strings.Builder
+	var nativeReasoning bool
 	calls := make(map[int]*accumulatedCall)
-	err = readSSE(httpResp.Body, func(event, data string) (bool, error) {
+	err = readSSE(p.name(), httpResp.Body, func(event, data string) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
@@ -428,10 +466,10 @@ func (p *provider) Stream(ctx context.Context, req model.Request, onEvent func(m
 		}
 		var envelope streamEnvelope
 		if err := json.Unmarshal([]byte(data), &envelope); err != nil {
-			return false, fmt.Errorf("openrouter: decode SSE event %q: %w", event, err)
+			return false, fmt.Errorf("%s: decode SSE event %q: %w", p.name(), event, err)
 		}
 		if envelope.Error != nil {
-			return false, apiError(envelope.Error)
+			return false, apiError(p.name(), envelope.Error)
 		}
 		if envelope.Usage.PromptTokens != 0 {
 			result.InputTokens = envelope.Usage.PromptTokens
@@ -456,7 +494,7 @@ func (p *provider) Stream(ctx context.Context, req model.Request, onEvent func(m
 		if envelope.Usage.CompletionTokensDetails.ReasoningTokens != 0 {
 			result.ReasoningTokens = envelope.Usage.CompletionTokensDetails.ReasoningTokens
 		}
-		if envelope.Usage.Cost != nil {
+		if !goMode && envelope.Usage.Cost != nil {
 			cost := *envelope.Usage.Cost
 			result.CostUSD = &cost
 		}
@@ -467,8 +505,9 @@ func (p *provider) Stream(ctx context.Context, req model.Request, onEvent func(m
 				continue
 			}
 			reasoning := choice.Delta.Reasoning
-			if reasoning == "" {
+			if reasoning == "" || goMode && choice.Delta.ReasoningContent != "" {
 				reasoning = choice.Delta.ReasoningContent
+				nativeReasoning = nativeReasoning || reasoning != ""
 			}
 			if reasoning != "" {
 				thinking.WriteString(reasoning)
@@ -511,8 +550,25 @@ func (p *provider) Stream(ctx context.Context, req model.Request, onEvent func(m
 		return model.Response{}, ctxErr
 	}
 
+	if goMode {
+		if len(calls) != 0 && result.StopReason != "tool_use" && result.StopReason != "max_tokens" {
+			return model.Response{}, fmt.Errorf("opencode-go: unexpected finish reason %q for tool calls", result.StopReason)
+		}
+		if len(calls) == 0 && result.StopReason == "tool_use" {
+			return model.Response{}, errors.New("opencode-go: tool turn returned no calls")
+		}
+		for _, call := range calls {
+			if strings.TrimSpace(call.id.String()) == "" || strings.TrimSpace(call.name.String()) == "" {
+				return model.Response{}, errors.New("opencode-go: tool call is missing an ID or name")
+			}
+		}
+	}
 	if thinking.Len() != 0 {
-		result.Content = append(result.Content, model.Block{Type: "thinking", Text: thinking.String()})
+		block := model.Block{Type: "thinking", Text: thinking.String()}
+		if goMode && nativeReasoning {
+			block.Signature = goReasoningSignature(req.Model)
+		}
+		result.Content = append(result.Content, block)
 	}
 	if text.Len() != 0 {
 		result.Content = append(result.Content, model.Block{Type: "text", Text: text.String()})
@@ -553,7 +609,7 @@ func mapFinishReason(reason string) string {
 	}
 }
 
-func readSSE(r io.Reader, handle func(event, data string) (bool, error)) error {
+func readSSE(providerName string, r io.Reader, handle func(event, data string) (bool, error)) error {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 32*1024), 16*1024*1024)
 	var event string
@@ -593,7 +649,7 @@ func readSSE(r io.Reader, handle func(event, data string) (bool, error)) error {
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return fmt.Errorf("openrouter: read SSE stream: %w", err)
+		return fmt.Errorf("%s: read SSE stream: %w", providerName, err)
 	}
 	stop, err := dispatch()
 	if err != nil {
@@ -602,10 +658,10 @@ func readSSE(r io.Reader, handle func(event, data string) (bool, error)) error {
 	if stop {
 		return nil
 	}
-	return errors.New("openrouter: SSE stream ended before [DONE]")
+	return fmt.Errorf("%s: SSE stream ended before [DONE]", providerName)
 }
 
-func httpStatusError(response *http.Response) error {
+func httpStatusError(providerName string, response *http.Response) error {
 	body, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	message := strings.TrimSpace(string(body))
 	var envelope struct {
@@ -625,13 +681,13 @@ func httpStatusError(response *http.Response) error {
 		}
 	}
 	return &model.ProviderError{
-		Message:    fmt.Sprintf("openrouter: HTTP %s: %s", response.Status, message),
+		Message:    fmt.Sprintf("%s: HTTP %s: %s", providerName, response.Status, message),
 		StatusCode: response.StatusCode, Code: code,
 		RetryAfter: model.ParseRetryAfter(response.Header.Get("Retry-After"), time.Now()),
 	}
 }
 
-func apiError(err *wireError) error {
+func apiError(providerName string, err *wireError) error {
 	message := formatAPIError(err)
 	if message == "" {
 		message = "streaming API error"
@@ -643,7 +699,7 @@ func apiError(err *wireError) error {
 			code = err.Type
 		}
 	}
-	return &model.ProviderError{Message: "openrouter: " + message, Code: code}
+	return &model.ProviderError{Message: providerName + ": " + message, Code: code}
 }
 
 func formatAPIError(err *wireError) string {

@@ -5,6 +5,7 @@ Notch uses native Go HTTP adapters rather than provider SDKs. Select an adapter 
 | Provider | API | Authentication |
 | --- | --- | --- |
 | `openai-codex` | ChatGPT backend's native Codex Responses endpoint | ChatGPT Plus/Pro OAuth |
+| `opencode-go` | OpenCode Go Chat Completions | `OPENCODE_API_KEY` (OpenCode Console) |
 | `openrouter` | OpenRouter OpenAI-compatible Chat Completions | `OPENROUTER_API_KEY` or OpenRouter OAuth |
 | `anthropic` | Native Anthropic Messages | `ANTHROPIC_API_KEY` |
 | `anthropic-claude-code` | Native Anthropic Messages | Claude Pro/Max OAuth (or `ANTHROPIC_OAUTH_TOKEN`) |
@@ -19,6 +20,7 @@ Model IDs are passed through to the selected service. Availability is determined
 Notch embeds a small offline model catalog and maintains a mode-0600 cache at `$XDG_DATA_HOME/notch/models.json` (default `~/.local/share/notch/models.json`). Stale entries refresh on startup for the selected provider and when the model selector is opened. `model_refresh_hours` defaults to 24. Refresh is demand-driven: there is no timer or idle polling.
 
 - `anthropic` and `anthropic-claude-code` both use `GET /v1/models` with configured authentication.
+- OpenCode Go uses its public `GET /inference/go/v1/models` catalog, with only chat models shown.
 - OpenRouter uses its public `GET /models` catalog and records context/reasoning metadata.
 - OpenAI and compatible local servers use `GET /v1/models`.
 - ChatGPT Codex uses its authenticated subscription model catalog, with the embedded registry as an offline fallback.
@@ -86,6 +88,21 @@ notch --provider openai-codex --model gpt-5.6-terra
 ```
 
 This is not the public OpenAI API adapter. It sends native Responses requests to ChatGPT's Codex endpoint and uses the OAuth account scope captured during login. A real subscription request producing text and successfully calling the built-in `read` tool has been tested after temporarily importing a Pi credential. That verifies the provider path and the one-time import path; it does not imply every model or account tier has been tested.
+
+### `opencode-go`
+
+Subscribe to [OpenCode Go](https://opencode.ai/console/go) and create a personal API key in OpenCode Console. Set it as `OPENCODE_API_KEY` in your environment; there is no `notch login` flow for this provider.
+
+```sh
+notch --provider opencode-go                       # Defaults to kimi-k3.1-pro
+notch --provider opencode-go --model glm-5.4
+notch --provider opencode-go --model minimax-m4
+notch models --refresh opencode-go                # No key needed to list models
+```
+
+Notch uses the Go subscription endpoint, identifies itself with its own user agent, and sends the same conversation ID with each request in a session (even with `--no-session` or `cache_retention: "none"`). OpenCode Go controls reasoning effort and prompt caching; Notch uses the gateway's model defaults. Notch tracks token usage, not your remaining subscription quota. See [OpenCode Go](https://opencode.ai/docs/console/go/) for model availability and plan limits.
+
+Most users should leave `base_url` unset. For a compatible gateway override, set the global `base_url` to the Go API root (the equivalent of `https://opencode.ai/inference/go`), without a trailing `/openai/v1`. Use HTTPS, except for a local loopback IP. Notch does not follow redirects from the gateway.
 
 ### `openrouter`
 

@@ -808,3 +808,46 @@ func TestRunRejectsUnknownEnvironmentProfile(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 }
+
+func TestOpenCodeGoProviderAndPublicDiscovery(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			if r.Header.Get("Authorization") != "" {
+				t.Error("public discovery sent an API key")
+			}
+			_, _ = io.WriteString(w, `{"data":[{"type":"chat","id":"kimi-k3.1-pro"}]}`)
+		case "/openai/v1/chat/completions":
+			if r.Header.Get("Authorization") != "Bearer subscription-key" || !strings.HasPrefix(r.UserAgent(), "notch/") {
+				t.Error("inference did not authenticate or identify Notch")
+			}
+			_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		default:
+			t.Errorf("unexpected path: %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	ctx := context.Background()
+	store := credentials.New(filepath.Join(t.TempDir(), "auth.json"))
+	cfg := config.Config{Provider: "opencode-go", BaseURL: server.URL}
+	t.Setenv("OPENCODE_API_KEY", "")
+	if _, err := makeProvider(ctx, cfg, store); err == nil || !strings.Contains(err.Error(), "OPENCODE_API_KEY") {
+		t.Fatalf("missing key error = %v", err)
+	}
+	entries, err := discoverModels(ctx, modelregistry.New("", time.Hour), cfg, store, "opencode-go", true)
+	if err != nil || len(entries) != 1 || entries[0].ID != defaultModelFor("opencode-go") || entries[0].Source != "provider" {
+		t.Fatalf("public discovery = %+v, %v", entries, err)
+	}
+	if rpcAPIForProvider("opencode-go") != "openai-completions" {
+		t.Fatal("unexpected RPC API for OpenCode Go")
+	}
+	t.Setenv("OPENCODE_API_KEY", " subscription-key ")
+	p, err := makeProvider(ctx, cfg, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Stream(ctx, model.Request{Model: entries[0].ID, CacheKey: "test-conversation"}, nil); err != nil {
+		t.Fatal(err)
+	}
+}

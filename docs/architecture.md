@@ -28,7 +28,7 @@ Malformed custom themes and plugin, Lua, and MCP load failures are generally sho
 - `internal/provider/claudeagent`: native Go client for the installed `claude` stream-JSON protocol; Claude Code owns subscription authentication while Notch tools are bridged through SDK MCP control messages.
 - `internal/provider/openai`: native streaming OpenAI Responses client; custom base URLs enable compatible servers such as Ollama.
 - `internal/provider/codex`: configures the Responses client for ChatGPT's native Codex endpoint.
-- `internal/provider/openrouter`: native streaming OpenRouter Chat Completions client.
+- `internal/provider/openrouter`: native streaming Chat Completions client for OpenRouter and OpenCode Go.
 - `internal/credentials`: mode-0600 provider credential store and one-time Pi import.
 - `internal/oauth`: browser/loopback login and token refresh for supported providers.
 - `internal/agent`: serialized model/tool loop and event emission.

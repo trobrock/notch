@@ -2283,3 +2283,37 @@ func TestEmptyStreamedToolCallArgumentsUseObject(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestTemporaryConversationResetRotatesCacheKey(t *testing.T) {
+	provider := &recordingProvider{}
+	cfg := Config{Provider: provider, ProviderName: "opencode-go", Model: "kimi-k3.1-pro", Registry: extension.NewRegistry(), CacheRetention: "none"}
+	a, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, prompt := range []string{"first", "follow-up"} {
+		if err := a.Prompt(ctx, prompt, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.ResetConversation(nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Prompt(ctx, "new conversation", nil); err != nil {
+		t.Fatal(err)
+	}
+	other, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Prompt(ctx, "separate agent", nil); err != nil {
+		t.Fatal(err)
+	}
+	provider.mu.Lock()
+	defer provider.mu.Unlock()
+	first, followup, reset, separate := provider.requests[0].CacheKey, provider.requests[1].CacheKey, provider.requests[2].CacheKey, provider.requests[3].CacheKey
+	if first == "" || first != followup || reset == "" || reset == first || separate == "" || separate == first || separate == reset {
+		t.Fatalf("unexpected cache keys: first=%q follow-up=%q reset=%q separate=%q", first, followup, reset, separate)
+	}
+}

@@ -13,6 +13,8 @@ import (
 	"strings"
 )
 
+const OpenCodeGoDefaultModel = "kimi-k3.1-pro"
+
 const (
 	defaultProvider     = "anthropic"
 	defaultModel        = "claude-sonnet-4-5"
@@ -692,7 +694,7 @@ func ResolveProfile(cfg *Config, name string) (RoutingSnapshot, error) {
 		return RoutingSnapshot{}, fmt.Errorf("profile %q: provider is required", name)
 	}
 	if !supportedRoutingProvider(profile.Provider) {
-		return RoutingSnapshot{}, fmt.Errorf("profile %q: unsupported provider %q (expected openai-codex, claude-agent, anthropic-claude-code, openrouter, anthropic, or openai)", name, profile.Provider)
+		return RoutingSnapshot{}, fmt.Errorf("profile %q: unsupported provider %q (expected openai-codex, claude-agent, anthropic-claude-code, opencode-go, openrouter, anthropic, or openai)", name, profile.Provider)
 	}
 	if profile.CredentialRef != "" && !validCredentialReference(profile.Provider, profile.CredentialRef) {
 		return RoutingSnapshot{}, fmt.Errorf("profile %q: credential_ref %q must be %q or use the provider-prefixed form %q", name, profile.CredentialRef, profile.Provider, profile.Provider+":NAME")
@@ -838,6 +840,8 @@ func defaultModelForProvider(provider string) string {
 	switch normalizeRoutingProvider(provider) {
 	case "openai-codex":
 		return "gpt-5.6-terra"
+	case "opencode-go":
+		return OpenCodeGoDefaultModel
 	case "openrouter":
 		return "anthropic/claude-sonnet-4.5"
 	case "claude-agent":
@@ -881,7 +885,7 @@ func validateProfileNames(profiles map[string]ProfileConfig) error {
 
 func supportedRoutingProvider(provider string) bool {
 	switch normalizeRoutingProvider(provider) {
-	case "openai-codex", "claude-agent", "anthropic-claude-code", "openrouter", "anthropic", "openai":
+	case "openai-codex", "claude-agent", "anthropic-claude-code", "opencode-go", "openrouter", "anthropic", "openai":
 		return true
 	default:
 		return false

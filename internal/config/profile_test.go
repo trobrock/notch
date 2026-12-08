@@ -223,3 +223,23 @@ func TestProfileDuplicateDetectionMatchesJSONFieldCaseInsensitively(t *testing.T
 		t.Fatalf("error = %v", err)
 	}
 }
+
+func TestOpenCodeGoProfileAndRoleRouting(t *testing.T) {
+	cfg := Config{Provider: "openai", ThinkingLevel: "medium", Profiles: map[string]ProfileConfig{
+		"go": {Provider: "opencode-go", Model: "kimi-k3.1-pro", AllowedProviders: []string{"opencode-go"}, RoleModels: map[string]string{"reviewer": "opencode-go/glm-5.4"}},
+	}}
+	snapshot, err := ResolveProfile(&cfg, "go")
+	if err != nil || cfg.Provider != "opencode-go" || cfg.Model != "kimi-k3.1-pro" || snapshot.RoleModels["reviewer"] != "opencode-go/glm-5.4" {
+		t.Fatalf("OpenCode Go profile = %+v, %v", snapshot, err)
+	}
+}
+
+func TestOpenCodeGoEnvironmentSelectsDefault(t *testing.T) {
+	t.Setenv("NOTCH_PROVIDER", "opencode-go")
+	t.Setenv("NOTCH_MODEL", "")
+	cfg := Config{Provider: "openai", Model: "gpt-5"}
+	applyEnvironment(&cfg)
+	if cfg.Provider != "opencode-go" || cfg.Model != "kimi-k3.1-pro" {
+		t.Fatalf("unexpected environment route %s/%s", cfg.Provider, cfg.Model)
+	}
+}
