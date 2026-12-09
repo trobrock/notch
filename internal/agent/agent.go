@@ -92,15 +92,16 @@ type Event struct {
 }
 
 type SessionInfo struct {
-	NotchVersion     string   `json:"notch_version"`
-	Provider         string   `json:"provider"`
-	Model            string   `json:"model"`
-	ThinkingLevel    string   `json:"thinking_level"`
-	Tools            []string `json:"tools"`
-	CWD              string   `json:"cwd"`
-	WorkspaceTrusted bool     `json:"workspace_trusted"`
-	InstructionFiles []string `json:"instruction_files"`
-	Skills           []string `json:"skills"`
+	NotchVersion           string   `json:"notch_version"`
+	Provider               string   `json:"provider"`
+	Model                  string   `json:"model"`
+	ThinkingLevel          string   `json:"thinking_level"`
+	EffectiveThinkingLevel string   `json:"effective_thinking_level"`
+	Tools                  []string `json:"tools"`
+	CWD                    string   `json:"cwd"`
+	WorkspaceTrusted       bool     `json:"workspace_trusted"`
+	InstructionFiles       []string `json:"instruction_files"`
+	Skills                 []string `json:"skills"`
 }
 
 type Usage struct {
@@ -548,7 +549,8 @@ func (a *Agent) promptWithStart(ctx context.Context, text string, emit func(Even
 	finalText := ""
 	stop := "end_turn"
 	sessionInfo := a.sessionInfo
-	sessionInfo.Provider, sessionInfo.Model, sessionInfo.ThinkingLevel = a.providerName, a.model, a.ThinkingLevel()
+	sessionInfo.Provider, sessionInfo.Model = a.providerName, a.model
+	sessionInfo.ThinkingLevel, sessionInfo.EffectiveThinkingLevel = a.ThinkingLevels()
 	sessionInfo.Tools = sessionInfo.Tools[:0]
 	for _, tool := range a.registry.Definitions() {
 		sessionInfo.Tools = append(sessionInfo.Tools, tool.Name)

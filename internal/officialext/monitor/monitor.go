@@ -23,11 +23,12 @@ import (
 const (
 	Source            = "official:monitor"
 	maxOutput         = 16000
+	wakeupOutput      = 2000
 	maxCompleted      = 25
 	lifecycleHookWait = 5 * time.Second
 	kindTask          = "task"
 	kindService       = "service"
-	waitGuidance      = "Continue other useful work if available. Otherwise, do not call sleep or poll for status; finish your response and the monitor notification will continue the agent automatically."
+	waitGuidance      = "Continue other useful work if available. Otherwise, do not call sleep or poll for status; finish your response. Events that wake the agent will continue it automatically."
 )
 
 type state struct {
@@ -52,6 +53,8 @@ type Monitor struct {
 	cancel                                                    context.CancelFunc
 	triggered                                                 bool
 	stopOnTrigger                                             bool
+	stopRequested                                             bool
+	timedOut                                                  bool
 }
 
 // active is called while holding state.mu. A trigger need not stop the process.
@@ -86,13 +89,13 @@ func Register(registry *extension.Registry, host extension.Host) error {
 
 func (s *state) commandTool() extension.Tool {
 	return extension.Tool{Source: Source, Definition: model.ToolDefinition{
-		Name: "monitor_command", Description: "Run a long-running shell command in the background and notify the agent when it exits, times out, or output matches a regex. Do not use sleep or polling to wait for it; the notification continues the agent automatically.",
+		Name: "monitor_command", Description: "Run a shell command in the background. Task triggers wake the agent. Service readiness and clean exit notify the UI only unless an explicit follow-up is needed. Timeouts and unexpected service failures wake the agent. Do not use sleep or polling to wait for it.",
 		InputSchema: map[string]any{"type": "object", "properties": map[string]any{
 			"command": map[string]any{"type": "string", "minLength": 1}, "name": map[string]any{"type": "string"},
-			"kind":    map[string]any{"type": "string", "enum": []string{kindTask, kindService}, "default": kindTask, "description": "Use task (default) for work that should finish, such as an export or tests. Use service for a long-lived process such as a dev server that should not keep the agent marked Working. Notifications are unchanged."},
+			"kind":    map[string]any{"type": "string", "enum": []string{kindTask, kindService}, "default": kindTask, "description": "Use task (default) for work that should finish, such as an export or tests. Use service for a long-lived process such as a dev server that should not keep the agent marked Working. A service does not need a prompt unless the agent should act on readiness or completion."},
 			"trigger": map[string]any{"type": "string", "enum": []string{"exit", "output_match", "timeout"}},
 			"pattern": map[string]any{"type": "string"}, "timeoutSeconds": map[string]any{"type": "integer", "minimum": 1, "maximum": 86400},
-			"stopOnTrigger": map[string]any{"type": "boolean"}, "prompt": map[string]any{"type": "string"},
+			"stopOnTrigger": map[string]any{"type": "boolean"}, "prompt": map[string]any{"type": "string", "description": "Action to take on the selected event; wakes the agent even for routine service events."},
 		}, "required": []string{"command"}, "additionalProperties": false},
 	}, Execute: func(_ context.Context, raw json.RawMessage, _ func(string)) (extension.ToolResult, error) {
 		input, err := decodeCommand(raw)
@@ -106,7 +109,11 @@ func (s *state) commandTool() extension.Tool {
 		s.mu.Lock()
 		id, name, status, command, trigger := monitor.ID, monitor.Name, monitor.Status, monitor.Command, monitor.Trigger
 		s.mu.Unlock()
-		return extension.ToolResult{Content: fmt.Sprintf("Started monitor %s: %s. The agent will be notified when %s triggers. %s", id, name, trigger, waitGuidance), Details: map[string]any{"id": id, "status": status, "command": command, "trigger": trigger, "kind": input.Kind}}, nil
+		delivery := "The selected event wakes the agent."
+		if input.Kind == kindService && input.Prompt == "" && input.Trigger != "timeout" {
+			delivery = "Readiness and clean exit notify the UI only. Timeouts and unexpected failures wake the agent."
+		}
+		return extension.ToolResult{Content: fmt.Sprintf("Started monitor %s: %s (%s). %s %s", id, name, trigger, delivery, waitGuidance), Details: map[string]any{"id": id, "status": status, "command": command, "trigger": trigger, "kind": input.Kind}}, nil
 	}}
 }
 
@@ -164,7 +171,7 @@ func (s *state) githubTool() extension.Tool {
 		}
 		prompt := input.Prompt
 		if prompt == "" {
-			prompt = "If checks failed, inspect the failure and fix it. If checks passed, summarize the status. If no checks were reported before the wait expired, confirm CI is configured before deciding what to do next."
+			prompt = "If checks failed, inspect the relevant logs and fix only failures caused by this PR or already in scope. For apparently unrelated failures, check the base revision; report the check as red and ask before expanding scope. Never bypass a required check. If checks passed, summarize the status. If no checks were reported, verify CI and required checks before drawing a conclusion."
 		}
 		monitor, err := s.startGitHub(name, args, prompt, time.Duration(input.IntervalSeconds)*time.Second)
 		if err != nil {
@@ -189,7 +196,7 @@ func (s *state) listTool() extension.Tool {
 		"id":            map[string]any{"type": "string", "description": "Optional monitor ID."},
 		"status":        map[string]any{"type": "string", "enum": []string{"running", "triggered", "completed", "failed", "cancelled", "all"}},
 		"since":         map[string]any{"type": "string", "description": "Optional RFC3339 snapshot from a previous listing. Only changed monitors are returned; pruned history is not retained."},
-		"includeOutput": map[string]any{"type": "boolean", "description": "Include recent output for the specified id only."},
+		"includeOutput": map[string]any{"type": "boolean", "description": "Include the retained output tail for the specified id only; not the full log."},
 	}, "additionalProperties": false}}, Execute: func(_ context.Context, raw json.RawMessage, _ func(string)) (extension.ToolResult, error) {
 		var input listInput
 		if len(raw) > 0 {
@@ -244,6 +251,7 @@ func decodeCommand(raw json.RawMessage) (commandInput, error) {
 		return input, err
 	}
 	input.Command = strings.TrimSpace(input.Command)
+	input.Prompt = strings.TrimSpace(input.Prompt)
 	if input.Command == "" {
 		return input, errors.New("command must not be empty")
 	}
@@ -326,16 +334,13 @@ func (s *state) watch(m *Monitor, output *lockedBuffer, timeoutSeconds int) {
 	if m.Trigger == "output_match" {
 		pattern = regexp.MustCompile(m.Pattern)
 	}
-	checkOutput := func() {
+	checkOutput := func(processExited bool) {
 		if pattern != nil {
 			text := output.String()
 			if pattern.MatchString(text) {
-				s.trigger(m, "output matched /"+m.Pattern+"/", text)
+				s.trigger(m, "output matched /"+m.Pattern+"/", text, false, !processExited && m.stopOnTrigger)
 				pattern = nil
 				updates = nil
-				if m.stopOnTrigger {
-					m.cancel()
-				}
 			}
 		}
 	}
@@ -353,7 +358,7 @@ func (s *state) watch(m *Monitor, output *lockedBuffer, timeoutSeconds int) {
 			// that are still in the process group before completing the monitor.
 			_ = process.TerminateCommand(m.cmd)
 			// Wait may win the select before the final output notification.
-			checkOutput()
+			checkOutput(true)
 			s.finish(m, err, output.String(), "process exited")
 			return
 		case <-updates:
@@ -370,42 +375,51 @@ func (s *state) watch(m *Monitor, output *lockedBuffer, timeoutSeconds int) {
 			case <-output.changed:
 			default:
 			}
-			checkOutput()
+			checkOutput(false)
 			matchTick = nil
 			if pattern != nil {
 				updates = output.changed
 			}
 		case <-timer:
-			s.trigger(m, fmt.Sprintf("timeout after %d seconds", timeoutSeconds), output.String())
+			s.trigger(m, fmt.Sprintf("timeout after %d seconds", timeoutSeconds), output.String(), true, m.stopOnTrigger)
 			pattern = nil
 			updates = nil
 			matchTick = nil
 			if matchTimer != nil {
 				matchTimer.Stop()
 			}
-			if m.stopOnTrigger {
-				m.cancel()
-			}
 			timer = nil
 		}
 	}
 }
 
-func (s *state) trigger(m *Monitor, reason, output string) {
+func (s *state) trigger(m *Monitor, reason, output string, timeout, stop bool) {
 	s.mu.Lock()
-	if m.triggered || !m.active() {
+	if !m.active() || (m.triggered && (!timeout || m.Kind != kindService || m.stopRequested)) {
 		s.mu.Unlock()
 		return
 	}
+	wake := m.Kind != kindService || timeout || m.Prompt != ""
+	includePrompt := !m.triggered
 	m.triggered = true
+	m.timedOut = timeout
+	m.stopRequested = stop
 	m.UpdatedAt = time.Now()
 	if m.Trigger != "exit" {
 		m.Status = "triggered"
 	}
 	s.mu.Unlock()
-	s.wakeup(m, reason, output)
+	if stop {
+		m.cancel()
+	}
+	if wake {
+		s.wakeup(m, reason, output, includePrompt)
+	} else {
+		s.notice(m, reason)
+	}
 	s.render()
 }
+
 func (s *state) finish(m *Monitor, err error, output, reason string) {
 	s.mu.Lock()
 	emitEnd := m.CompletedAt.IsZero()
@@ -422,29 +436,44 @@ func (s *state) finish(m *Monitor, err error, output, reason string) {
 			m.ExitCode = 1
 		}
 	}
+	intentionalStop := m.stopRequested && (m.ExitCode == -1 || errors.Is(err, context.Canceled) || (runtime.GOOS == "windows" && m.ExitCode == 1))
 	if m.Status != "cancelled" {
-		if m.ExitCode == 0 {
+		if m.ExitCode == 0 || (m.Kind == kindService && intentionalStop && !m.timedOut) {
 			m.Status = "completed"
 		} else {
 			m.Status = "failed"
 		}
 	}
-	notify := m.Status != "cancelled" && !m.triggered && (m.Trigger == "exit" || m.ExitCode != 0)
-	m.triggered = m.triggered || notify
+	wake, notice := false, false
+	if m.Status != "cancelled" {
+		if m.Kind == kindService {
+			wake = !intentionalStop && (m.ExitCode != 0 || (!m.triggered && m.Trigger == "exit" && m.Prompt != ""))
+			notice = !m.stopRequested && !m.timedOut && !wake
+		} else {
+			wake = !m.triggered && (m.Trigger == "exit" || m.ExitCode != 0)
+		}
+	}
+	includePrompt := !m.triggered
 	s.pruneLocked()
 	s.mu.Unlock()
 	if emitEnd {
 		s.emitLifecycle("monitor_end", m)
 	}
-	if notify {
-		s.wakeup(m, reason, m.Output)
+	if wake {
+		s.wakeup(m, reason, m.Output, includePrompt)
+	} else if notice {
+		s.notice(m, reason)
 	}
 	s.render()
 }
-func (s *state) wakeup(m *Monitor, reason, output string) {
+func (s *state) notice(m *Monitor, reason string) {
+	s.host.Notify(fmt.Sprintf("Monitor %s (%s): %s", m.ID, m.Name, reason), "notice")
+}
+
+func (s *state) wakeup(m *Monitor, reason, output string, includePrompt bool) {
 	s.mu.Lock()
-	message := fmt.Sprintf("Monitor triggered: %s\n\nReason: %s\nCommand: %s\nStatus: %s\nExit code: %d\n\nRecent output:\n%s", m.Name, reason, m.Command, m.Status, m.ExitCode, tail(output, 12000))
-	if m.Prompt != "" {
+	message := fmt.Sprintf("Monitor triggered: %s (%s)\n\nReason: %s\nCommand: %s\nStatus: %s\nExit code: %d\n\nRecent output (tail only):\n%s\n\nFor a longer tail, use list_monitors with id %q and includeOutput: true.", m.Name, m.ID, reason, m.Command, m.Status, m.ExitCode, tail(output, wakeupOutput), m.ID)
+	if includePrompt && m.Prompt != "" {
 		message += "\n\nRequested follow-up:\n" + m.Prompt
 	}
 	s.mu.Unlock()
@@ -536,7 +565,7 @@ func (s *state) list(input listInput, since time.Time) (extension.ToolResult, er
 			line += "\nWake-up delivery failed: " + m.DeliveryError
 		}
 		if input.IncludeOutput {
-			line += "\nCommand: " + m.Command + "\nRecent output:\n" + output
+			line += "\nCommand: " + m.Command + "\nRecent output (tail only):\n" + output
 		}
 		parts = append(parts, line)
 	}

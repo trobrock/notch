@@ -456,3 +456,18 @@ func decodeRecords(reader io.Reader, output chan<- map[string]any) {
 		}
 	}
 }
+
+func TestRPCStateReportsEffectiveThinkingForOpenCodeGo(t *testing.T) {
+	server := New(strings.NewReader(""), io.Discard, ".")
+	p := &rpcTestProvider{}
+	registry := extension.NewRegistry()
+	runner, err := agent.New(agent.Config{Provider: p, ProviderName: "opencode-go", Registry: registry, Model: "kimi", ThinkingLevel: "off"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Configure(runner, registry, nil, StateConfig{Provider: "opencode-go", Model: "kimi"})
+	state := server.getState()
+	if state["thinkingLevel"] != "off" || state["effectiveThinkingLevel"] != "provider_default" {
+		t.Fatalf("RPC state: %#v", state)
+	}
+}

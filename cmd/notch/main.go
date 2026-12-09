@@ -768,7 +768,7 @@ func run(args []string) error {
 	lifecycleEvent := map[string]any{
 		"cwd": cwd, "workspace_root": workspaceRoot, "provider": normalizeProvider(cfg.Provider), "model": cfg.Model,
 		"explore_model": cfg.ExploreModel, "executable": executable,
-		"thinking_level": cfg.ThinkingLevel, "mode": runMode(rpcMode, useFullscreen, opts),
+		"thinking_level": cfg.ThinkingLevel, "effective_thinking_level": model.EffectiveThinkingLevel(cfg.Provider, cfg.ThinkingLevel), "mode": runMode(rpcMode, useFullscreen, opts),
 		"resumed": opts.continueSession || opts.resumeSpecified,
 	}
 	if activeRouting != nil {
@@ -999,7 +999,7 @@ func benchmarkSessionInfo(cfg config.Config, cwd, workspaceRoot string, trusted 
 		}
 	}
 	return agent.SessionInfo{NotchVersion: currentBuildInfo().Version, Provider: normalizeProvider(cfg.Provider), Model: cfg.Model,
-		ThinkingLevel: cfg.ThinkingLevel, Tools: tools, CWD: cwd, WorkspaceTrusted: trusted,
+		ThinkingLevel: cfg.ThinkingLevel, EffectiveThinkingLevel: model.EffectiveThinkingLevel(cfg.Provider, cfg.ThinkingLevel), Tools: tools, CWD: cwd, WorkspaceTrusted: trusted,
 		InstructionFiles: files, Skills: skills}
 }
 
@@ -1690,12 +1690,14 @@ func handleCommand(ctx context.Context, input string, registry *extension.Regist
 	case "thinking":
 		level := strings.TrimSpace(args)
 		if level == "" {
-			fmt.Fprintln(os.Stderr, runner.ThinkingLevel())
+			configured, effective := runner.ThinkingLevels()
+			fmt.Fprintln(os.Stderr, model.ThinkingLevelLabel(effective, configured))
 			return true, false, nil
 		}
 		thinkingErr := runner.SetThinkingLevel(level)
 		if thinkingErr == nil {
-			fmt.Fprintln(os.Stderr, "thinking level:", level)
+			configured, effective := runner.ThinkingLevels()
+			fmt.Fprintln(os.Stderr, "thinking level:", model.ThinkingLevelLabel(effective, configured))
 		}
 		return true, false, thinkingErr
 	case "skills":
@@ -1781,18 +1783,19 @@ func writeEffectiveSettings(w io.Writer, cfg config.Config, routing *config.Rout
 		profile, allowed, credentialRef, definitionHash = routing.Profile, routing.AllowedProviders, routing.CredentialRef, routing.DefinitionHash
 	}
 	out := struct {
-		Version              int      `json:"version"`
-		Profile              string   `json:"profile,omitempty"`
-		Provider             string   `json:"provider"`
-		Model                string   `json:"model"`
-		ThinkingLevel        string   `json:"thinking_level"`
-		ExploreModel         string   `json:"explore_model,omitempty"`
-		AllowedProviders     []string `json:"allowed_providers,omitempty"`
-		CredentialRef        string   `json:"credential_ref,omitempty"`
-		DefinitionHash       string   `json:"definition_hash,omitempty"`
-		UserConfig           bool     `json:"user_config"`
-		TrustedProjectConfig bool     `json:"trusted_project_config"`
-	}{1, profile, normalizeProvider(cfg.Provider), cfg.Model, cfg.ThinkingLevel, cfg.ExploreModel, allowed, credentialRef, definitionHash, user, project}
+		Version                int      `json:"version"`
+		Profile                string   `json:"profile,omitempty"`
+		Provider               string   `json:"provider"`
+		Model                  string   `json:"model"`
+		ThinkingLevel          string   `json:"thinking_level"`
+		EffectiveThinkingLevel string   `json:"effective_thinking_level"`
+		ExploreModel           string   `json:"explore_model,omitempty"`
+		AllowedProviders       []string `json:"allowed_providers,omitempty"`
+		CredentialRef          string   `json:"credential_ref,omitempty"`
+		DefinitionHash         string   `json:"definition_hash,omitempty"`
+		UserConfig             bool     `json:"user_config"`
+		TrustedProjectConfig   bool     `json:"trusted_project_config"`
+	}{1, profile, normalizeProvider(cfg.Provider), cfg.Model, cfg.ThinkingLevel, model.EffectiveThinkingLevel(cfg.Provider, cfg.ThinkingLevel), cfg.ExploreModel, allowed, credentialRef, definitionHash, user, project}
 	return json.NewEncoder(w).Encode(out)
 }
 

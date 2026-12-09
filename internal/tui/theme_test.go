@@ -126,3 +126,17 @@ func TestPartialLegacyThemeCompatibility(t *testing.T) {
 		t.Fatalf("legacy Status override ignored: %q", frame.Rows[len(frame.Rows)-1])
 	}
 }
+
+func TestOpenCodeGoFrameShowsProviderDefaultAndNeutralBorder(t *testing.T) {
+	state := &LayoutState{Width: 80, Height: 8, ThemeName: "dracula", Provider: "opencode-go", Model: "kimi", ThinkingLevel: "high", Editor: layoutEditor("x", 1)}
+	dracula, _ := ThemeByName("dracula")
+	goFrame := BuildFrame(state)
+	if !strings.Contains(goFrame.Rows[7], "provider default") || !strings.HasPrefix(goFrame.Rows[3], dracula.Composer) {
+		t.Fatalf("OpenCode Go frame: %q", goFrame.Rows)
+	}
+	state.Provider = "openrouter"
+	routerFrame := BuildFrame(state)
+	if !strings.Contains(routerFrame.Rows[7], "high") || !strings.HasPrefix(routerFrame.Rows[3], dracula.ThinkingHigh) {
+		t.Fatalf("OpenRouter frame: %q", routerFrame.Rows)
+	}
+}

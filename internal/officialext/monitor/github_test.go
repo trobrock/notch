@@ -125,3 +125,19 @@ func fakeGitHub(t *testing.T, body string) string {
 	}
 	return name
 }
+
+func TestGitHubMonitorFailureWakesWithScopedRepairGuidance(t *testing.T) {
+	gh := fakeGitHub(t, "printf 'required-check failed\\n'; exit 1\n")
+	t.Setenv("PATH", filepath.Dir(gh)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	r, h := setup(t)
+	tool, _ := r.Tool("monitor_github_pr_checks")
+	if _, err := tool.Execute(context.Background(), []byte(`{"pr":"42"}`), nil); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { h.mu.Lock(); defer h.mu.Unlock(); return len(h.followups) > 0 })
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.followups) != 1 || !strings.Contains(h.followups[0], "required-check failed") || !strings.Contains(h.followups[0], "check the base revision") || !strings.Contains(h.followups[0], "ask before expanding scope") {
+		t.Fatalf("follow-ups: %q", h.followups)
+	}
+}

@@ -16,20 +16,10 @@ Developerly is the source of truth for the work item. Do not create a second pro
 3. Inspect the repository and its guidance before choosing an approach.
 4. Make the smallest coherent plan. Ask a question only when a missing answer truly blocks safe work.
 
-A good Developerly handoff looks like:
+Keep copy-paste handoffs short: task, constraints, and expected output. Put optional background outside the prompt; link to the source of truth instead of copying it.
 
 ```text
-Use goal mode to complete Developerly work item 123.
-
-Objective: Add CSV export to filtered reports.
-
-Completion checks:
-- Export uses the active filters.
-- Exported values match the visible table.
-- Focused tests pass.
-- Required repository checks pass.
-
-Choose direct work or specialist helpers based on expected value. Keep one lead responsible for integration and evidence.
+Use goal mode for Developerly work item 123. Add CSV export using the active filters. Keep the existing UI. Open a PR with focused tests and required checks passing.
 ```
 
 ## Choose tools intelligently
@@ -86,6 +76,12 @@ Do not impose small turn, total-runtime, or cost caps by default. Helpers may co
 Prefer soft progress checkpoints over restarting a productive helper. Reconsider repeated failed approaches, duplicate work, or reviews that find no new evidence. Increase model capability when evidence shows it is needed, not merely because an arbitrary turn count was reached. Report known usage and costs without treating them as mandatory ceilings.
 
 Human cancellation has priority. Do not retry an interrupted write unless the user asks. Stop duplicate research and repeated review passes.
+
+## Check failures and evidence
+
+Keep full logs for decisive checks when tool output may truncate. Capture stdout and stderr in a private file before filtering, retain the exit status, and cite the command or job, tested revision, and log source.
+
+Investigate failures in the current PR. Fix failures caused by the PR or already in scope. If a failure seems unrelated, compare the same check against the base revision; do not call it pre-existing without evidence. Report the failing check and ask before expanding scope. Never bypass a required check or describe red or missing checks as passing.
 
 ## Completion contract
 

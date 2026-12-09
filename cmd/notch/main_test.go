@@ -851,3 +851,22 @@ func TestOpenCodeGoProviderAndPublicDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestEffectiveSettingsSeparatesOpenCodeGoThinkingPreference(t *testing.T) {
+	for provider, expected := range map[string]string{"opencode-go": "provider_default", "openrouter": "off"} {
+		t.Run(provider, func(t *testing.T) {
+			var output bytes.Buffer
+			cfg := config.Config{Provider: provider, Model: "kimi", ThinkingLevel: "off"}
+			if err := writeEffectiveSettings(&output, cfg, nil, true, false); err != nil {
+				t.Fatal(err)
+			}
+			var data map[string]any
+			if err := json.Unmarshal(output.Bytes(), &data); err != nil {
+				t.Fatal(err)
+			}
+			if data["thinking_level"] != "off" || data["effective_thinking_level"] != expected {
+				t.Fatalf("settings: %s", output.String())
+			}
+		})
+	}
+}

@@ -2317,3 +2317,45 @@ func TestTemporaryConversationResetRotatesCacheKey(t *testing.T) {
 		t.Fatalf("unexpected cache keys: first=%q follow-up=%q reset=%q separate=%q", first, followup, reset, separate)
 	}
 }
+
+func TestEffectiveThinkingTracksProviderWithoutChangingPreference(t *testing.T) {
+	p := &recordingProvider{}
+	var changes []string
+	a, err := New(Config{
+		Provider: p, ProviderName: "opencode-go", Registry: extension.NewRegistry(), Model: "kimi", ThinkingLevel: "off",
+		OnThinkingChange: func(level string) { changes = append(changes, level) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(wantConfigured, wantEffective string) {
+		t.Helper()
+		configured, effective := a.ThinkingLevels()
+		if configured != wantConfigured || effective != wantEffective {
+			t.Fatalf("thinking levels = %q / %q, want %q / %q", configured, effective, wantConfigured, wantEffective)
+		}
+		var info *SessionInfo
+		if err := a.Prompt(context.Background(), "ping", func(event Event) {
+			if event.Type == "session_start" {
+				info = event.SessionInfo
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if info == nil || info.ThinkingLevel != wantConfigured || info.EffectiveThinkingLevel != wantEffective {
+			t.Fatalf("session info = %#v", info)
+		}
+	}
+	check("off", model.ThinkingProviderDefault)
+	if err := a.SetThinkingLevel("high"); err != nil {
+		t.Fatal(err)
+	}
+	check("high", model.ThinkingProviderDefault)
+	if err := a.QueueProviderSwitch("openrouter", p, "kimi", 0); err != nil {
+		t.Fatal(err)
+	}
+	check("high", "high")
+	if len(changes) != 1 || changes[0] != "high" || p.requests[len(p.requests)-1].ReasoningLevel != "high" {
+		t.Fatalf("changes = %v, last request level = %q", changes, p.requests[len(p.requests)-1].ReasoningLevel)
+	}
+}

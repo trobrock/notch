@@ -1642,3 +1642,27 @@ func TestQuestionEscapeCancelsOnlyQuestionButCtrlCCancelsRun(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenCodeGoThinkingUsesProviderDefault(t *testing.T) {
+	routing := &config.RoutingSnapshot{Profile: "work", ThinkingLevel: "high"}
+	a := NewApp(AppConfig{Routing: routing, Provider: "opencode-go", Model: "kimi", ThinkingLevel: "high"})
+	runner := newAppTestAgent(t, nil)
+	a.Configure(runner, extension.NewRegistry(), nil)
+	a.setThinkingLevel("off")
+	a.setThinkingLevel("")
+	if len(a.state.layout.Transcript) != 2 || !strings.Contains(a.state.layout.Transcript[1].Text, "provider default (saved preference: off)") || routing.ThinkingLevel != "off" {
+		t.Fatalf("thinking command: %#v, routing=%q", a.state.layout.Transcript, routing.ThinkingLevel)
+	}
+	a.cycleThinkingLevel()
+	if runner.ThinkingLevel() != "minimal" || routing.ThinkingLevel != "minimal" {
+		t.Fatalf("raw preference did not cycle: %q / %q", runner.ThinkingLevel(), routing.ThinkingLevel)
+	}
+	a.handleAgentEvent(agent.Event{Type: "turn_start"})
+	if a.state.thinking != -1 {
+		t.Fatal("provider default should not pre-open a thinking row")
+	}
+	a.handleAgentEvent(agent.Event{Type: "thinking_delta", Text: "summary"})
+	if a.state.thinking == -1 || a.state.layout.Transcript[a.state.thinking].Text != "summary" {
+		t.Fatalf("provider reasoning delta did not open a thinking row: %#v", a.state.layout.Transcript)
+	}
+}

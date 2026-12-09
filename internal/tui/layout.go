@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/mattn/go-runewidth"
+	"github.com/trobrock/notch/internal/model"
 )
 
 // TranscriptKind identifies the visual treatment of a transcript entry.
@@ -254,7 +255,7 @@ func BuildFrame(state *LayoutState) Frame {
 		frame.Rows[row] = styleFull(style, line, width, theme.Reset)
 		row++
 	}
-	borderStyle := thinkingBorderStyle(theme, state.ThinkingLevel)
+	borderStyle := thinkingBorderStyle(theme, model.EffectiveThinkingLevel(state.Provider, state.ThinkingLevel))
 	if showBorders {
 		frame.Rows[row] = styleFull(borderStyle, strings.Repeat("─", width), width, theme.Reset)
 		row++
@@ -873,8 +874,11 @@ func footerText(state *LayoutState, width int) [2]string {
 	if profile := strings.TrimSpace(state.Profile); profile != "" {
 		right = "[" + profile + "] " + right
 	}
-	level := strings.ToLower(strings.TrimSpace(state.ThinkingLevel))
-	if level == "" || level == "off" {
+	level := strings.ToLower(strings.TrimSpace(model.EffectiveThinkingLevel(state.Provider, state.ThinkingLevel)))
+	switch level {
+	case model.ThinkingProviderDefault:
+		level = "provider default"
+	case "", "off":
 		level = "thinking off"
 	}
 	if right == "" {

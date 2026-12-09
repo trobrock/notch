@@ -729,9 +729,10 @@ func (s *Server) getState() map[string]any {
 		"contextWindow": state.ContextWindow, "maxTokens": state.MaxTokens,
 		"cost": map[string]float64{"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
 	}
+	configuredThinking, effectiveThinking := runner.ThinkingLevels()
 	data := map[string]any{
 		"capabilities": []string{structuredQuestionsCapability},
-		"model":        model, "thinkingLevel": runner.ThinkingLevel(), "isStreaming": active,
+		"model":        model, "thinkingLevel": configuredThinking, "effectiveThinkingLevel": effectiveThinking, "isStreaming": active,
 		"isCompacting": compacting, "steeringMode": "one-at-a-time", "followUpMode": "one-at-a-time",
 		"autoCompactionEnabled": state.AutoCompactionEnabled, "messageCount": runner.MessageCount(),
 		"pendingMessageCount": len(steering) + len(followUps), "tools": tools,
