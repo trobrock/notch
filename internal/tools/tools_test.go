@@ -36,7 +36,7 @@ func TestRegisterBuiltins(t *testing.T) {
 			t.Errorf("tool %q source = %q", tool.Definition.Name, tool.Source)
 		}
 	}
-	want := []string{"bash", "edit", "find", "grep", "ls", "read", "write"}
+	want := []string{"bash", "edit", "find", "grep", "ls", "read", "read_tool_result", "write"}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("registered names = %v, want %v", names, want)
 	}

@@ -940,10 +940,10 @@ func TestCompactionTrimsLargeToolResultsBeforeSummarizing(t *testing.T) {
 		t.Fatalf("requests = %d, want 1", len(provider.requests))
 	}
 	payload := provider.requests[0].Messages[0].Content[0].Text
-	if !strings.Contains(payload, "older tool result trimmed") {
+	if !strings.Contains(payload, "Notch shortened") {
 		t.Fatal("summary payload did not mark the trimmed tool result")
 	}
-	if strings.Contains(payload, large) || len(payload) > maxRecentToolResultBytes+2000 {
+	if strings.Contains(payload, large) || len(payload) > maxFreshToolBytes+2000 {
 		t.Fatalf("summary payload retained oversized tool output: %d bytes", len(payload))
 	}
 }

@@ -19,7 +19,7 @@ func TestEstimateContextMessagesMatchesCompactedMessages(t *testing.T) {
 		{Role: "user", Content: []model.Block{{Type: "tool_result", Text: largeUnicode + "ab", ToolUseID: "3"}}},
 		{Role: "user", Content: []model.Block{{Type: "tool_result", Text: largeUnicode + "abc", ToolUseID: "4"}}},
 	}
-	got := estimateContextMessages(messages)
+	got := estimateContextMessages(messages, false)
 	want := estimateMessages(contextMessages(messages))
 	if got != want {
 		t.Fatalf("estimateContextMessages() = %d, want %d", got, want)
@@ -130,10 +130,10 @@ func TestContextMessagesTrimOlderToolResults(t *testing.T) {
 		{Role: "user", Content: []model.Block{{Type: "tool_result", Text: large, ToolUseID: "recent-3"}}},
 	}
 	got := contextMessages(messages)
-	if len(got[0].Content[0].Text) > maxOldToolResultBytes+100 || !strings.Contains(got[0].Content[0].Text, "older tool result trimmed") {
+	if len(got[0].Content[0].Text) > maxOldToolBytes+100 || !strings.Contains(got[0].Content[0].Text, "Notch shortened") {
 		t.Fatalf("old result length=%d", len(got[0].Content[0].Text))
 	}
-	if len(got[3].Content[0].Text) > maxRecentToolResultBytes+100 {
+	if len(got[3].Content[0].Text) > maxFreshToolBytes+100 {
 		t.Fatalf("recent result length=%d", len(got[3].Content[0].Text))
 	}
 	if messages[0].Content[0].Text != large {

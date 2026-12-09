@@ -640,7 +640,7 @@ func (a *Agent) promptWithStart(ctx context.Context, text string, emit func(Even
 				return compactErr
 			}
 		}
-		requestMessages := contextMessages(a.messages)
+		requestMessages, savedToolResults := contextWithToolExcerpts(a.messages, a.canRecoverToolResults())
 		contextEvent, contextErr := a.registry.RunHooks(ctx, "context", map[string]any{"messages": requestMessages, "turn": turn})
 		if contextErr != nil {
 			return contextErr
@@ -718,6 +718,7 @@ func (a *Agent) promptWithStart(ctx context.Context, text string, emit func(Even
 		calls := toolCalls(response.Content)
 		if len(calls) != 0 {
 			toolCtx := extension.WithContextToolResults(ctx, requestMessages)
+			toolCtx = extension.WithSavedToolResults(toolCtx, requestMessages, savedToolResults)
 			results := make([]model.Block, 0, len(calls))
 			recordToolResult := func(call model.Block, result extension.ToolResult) {
 				if delegated, ok := delegation.FromDetails(result.Details); ok {
@@ -1064,6 +1065,11 @@ func (a *Agent) executeTools(ctx context.Context, calls []model.Block, emit func
 	}
 	wg.Wait()
 	return results
+}
+
+func (a *Agent) canRecoverToolResults() bool {
+	tool, ok := a.registry.Tool(extension.ReadToolResultName)
+	return ok && !tool.Deferred
 }
 
 func (a *Agent) executeTool(ctx context.Context, call model.Block, emit func(Event)) extension.ToolResult {

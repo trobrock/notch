@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/trobrock/notch/internal/delegation"
+	"github.com/trobrock/notch/internal/extension"
 	"github.com/trobrock/notch/internal/model"
 	"github.com/trobrock/notch/internal/session"
 )
@@ -18,9 +18,6 @@ const (
 	defaultContextWindow           = 128000
 	defaultReserveTokens           = 16384
 	defaultKeepRecentTokens        = 20000
-	recentToolResultsToKeep        = 3
-	maxRecentToolResultBytes       = 12000
-	maxOldToolResultBytes          = 4000
 	maxCompactionBlockBytes        = 64 * 1024
 	maxCompactionInstructionsBytes = 16 * 1024
 	maxCompactionConversationBytes = 512 * 1024
@@ -161,31 +158,11 @@ func estimateMessages(messages []model.Message) int {
 	return total
 }
 
-func estimateContextMessages(messages []model.Message) int {
-	total, seenToolResults := 0, 0
-	for i := len(messages) - 1; i >= 0; i-- {
-		message := messages[i]
-		total += 6 + estimatedTokens([]byte(message.Role))
-		for j := len(message.Content) - 1; j >= 0; j-- {
-			block := message.Content[j]
-			total += 5 + estimatedTokens([]byte(block.Type))
-			if block.Type == "tool_result" {
-				seenToolResults++
-				limit := maxOldToolResultBytes
-				if seenToolResults <= recentToolResultsToKeep {
-					limit = maxRecentToolResultBytes
-				}
-				total += estimatedTokensForLength(compactToolResultLength(block.Text, limit))
-			} else {
-				total += estimatedTokens([]byte(block.Text))
-			}
-			total += estimatedTokens([]byte(block.ID))
-			total += estimatedTokens([]byte(block.Name))
-			total += estimatedTokens([]byte(block.ToolUseID))
-			total += estimatedTokens([]byte(block.Signature))
-			total += estimatedTokens(block.Arguments)
-		}
-	}
+func estimateContextMessages(messages []model.Message, recovery bool) int {
+	total := estimateMessages(messages)
+	walkToolExcerpts(messages, recovery, func(i, j int, excerpt toolExcerpt) {
+		total += estimatedTokensForLength(excerpt.length()) - estimatedTokensForLength(len(messages[i].Content[j].Text))
+	})
 	return total
 }
 
@@ -199,6 +176,11 @@ func estimatedTokensForLength(length int) int {
 const interruptedToolResult = "Tool call was interrupted before it returned a result. Do not assume it completed or retry it unless the user asks."
 
 func contextMessages(messages []model.Message) []model.Message {
+	out, _ := contextWithToolExcerpts(messages, false)
+	return out
+}
+
+func contextWithToolExcerpts(messages []model.Message, recovery bool) ([]model.Message, map[string]extension.SavedToolResult) {
 	out := cloneMessages(messages)
 
 	// The assistant message is made durable before its tools run. If Notch is
@@ -231,22 +213,16 @@ func contextMessages(messages []model.Message) []model.Message {
 		}
 	}
 
-	seen := 0
-	for i := len(out) - 1; i >= 0; i-- {
-		for j := len(out[i].Content) - 1; j >= 0; j-- {
-			block := &out[i].Content[j]
-			if block.Type != "tool_result" {
-				continue
-			}
-			seen++
-			limit := maxOldToolResultBytes
-			if seen <= recentToolResultsToKeep {
-				limit = maxRecentToolResultBytes
-			}
-			block.Text = compactToolResultText(block.Text, limit)
+	saved := make(map[string]extension.SavedToolResult)
+	walkToolExcerpts(out, recovery, func(i, j int, excerpt toolExcerpt) {
+		block := &out[i].Content[j]
+		original := block.Text
+		block.Text = excerpt.text(original)
+		if excerpt.recover {
+			saved[block.ToolUseID] = extension.SavedToolResult{Text: original, Excerpt: block.Text}
 		}
-	}
-	return out
+	})
+	return out, saved
 }
 
 func compactCompactionText(value string, limit int, label string) string {
@@ -337,42 +313,12 @@ func compactionConversationJSON(messages []model.Message) ([]byte, error) {
 	}
 }
 
-func compactToolResultLength(value string, limit int) int {
-	if len(value) <= limit {
-		return len(value)
-	}
-	head := limit * 65 / 100
-	tail := limit - head
-	for head > 0 && !utf8.ValidString(value[:head]) {
-		head--
-	}
-	for tail > 0 && !utf8.ValidString(value[len(value)-tail:]) {
-		tail--
-	}
-	return head + len("\n\n[older tool result trimmed: ") + len(strconv.Itoa(len(value))) + len(" bytes total]\n\n") + tail
-}
-
-func compactToolResultText(value string, limit int) string {
-	if len(value) <= limit {
-		return value
-	}
-	head := limit * 65 / 100
-	tail := limit - head
-	for head > 0 && !utf8.ValidString(value[:head]) {
-		head--
-	}
-	for tail > 0 && !utf8.ValidString(value[len(value)-tail:]) {
-		tail--
-	}
-	return value[:head] + fmt.Sprintf("\n\n[older tool result trimmed: %d bytes total]\n\n", len(value)) + value[len(value)-tail:]
-}
-
 func (a *Agent) estimatedContextTokensLocked() int {
 	return a.estimatedContextTokensWithDefinitionsLocked(a.registry.Definitions())
 }
 
 func (a *Agent) estimatedContextTokensWithDefinitionsLocked(definitions []model.ToolDefinition) int {
-	total := 8 + estimatedTokens([]byte(a.system)) + estimateContextMessages(a.messages)
+	total := 8 + estimatedTokens([]byte(a.system)) + estimateContextMessages(a.messages, a.canRecoverToolResults())
 	if tools, err := json.Marshal(definitions); err == nil {
 		total += estimatedTokens(tools)
 	}
