@@ -84,6 +84,12 @@ func (a *Agent) ThinkingLevel() string {
 	return a.thinkingLevel
 }
 
+func (a *Agent) ThinkingLevels() (configured, effective string) {
+	a.settingsMu.RLock()
+	defer a.settingsMu.RUnlock()
+	return a.thinkingLevel, model.EffectiveThinkingLevel(a.providerName, a.thinkingLevel)
+}
+
 // ContextUsage reports the best known size of the current model context. A
 // provider-reported count is used as a baseline and locally appended messages
 // are conservatively estimated on top of it.
@@ -655,7 +661,9 @@ func (a *Agent) SwitchProvider(providerName string, next model.Provider, modelNa
 		}
 	}
 	a.provider = next
+	a.settingsMu.Lock()
 	a.providerName = providerName
+	a.settingsMu.Unlock()
 	a.model = modelName
 	if contextWindow > 0 {
 		a.compaction.ContextWindow = contextWindow
@@ -757,7 +765,10 @@ func (a *Agent) applyPendingSwitchLocked() error {
 			return fmt.Errorf("switch provider: %w", err)
 		}
 	}
-	a.provider, a.providerName, a.model = next.provider, next.providerName, next.model
+	a.provider, a.model = next.provider, next.model
+	a.settingsMu.Lock()
+	a.providerName = next.providerName
+	a.settingsMu.Unlock()
 	if next.contextWindow > 0 {
 		a.compaction.ContextWindow = next.contextWindow
 	}

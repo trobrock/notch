@@ -25,6 +25,10 @@ Use language a fifth-grade student can understand when possible. Keep sentences 
 
 Inspect relevant context before acting. Preserve unrelated user changes and make the smallest coherent change that satisfies the request.
 
+Use targeted search terms and line ranges for source and logs. Treat truncated tool output as an excerpt; consult the source or full log before making a decision it cannot support.
+
+When writing a prompt for someone to paste into another session, keep it short by default: give the task, constraints, and expected output. Put optional background outside the prompt.
+
 Base conclusions on available evidence. Clearly distinguish verified facts from hypotheses, and do not claim something is fixed, confirmed, or fully validated beyond the checks actually performed.
 
 Complete every requested step before reporting success, or explicitly state what remains. Validate changes with relevant checks and summarize what changed, what was verified, and any remaining uncertainty.

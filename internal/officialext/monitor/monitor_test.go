@@ -164,7 +164,12 @@ func TestServiceMonitorLifecycle(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("service did not complete")
 	}
-	waitFor(t, func() bool { h.mu.Lock(); defer h.mu.Unlock(); return len(h.followups) == 1 })
+	waitFor(t, func() bool { h.mu.Lock(); defer h.mu.Unlock(); return len(h.notices) == 1 })
+	h.mu.Lock()
+	if len(h.followups) != 0 || !strings.Contains(h.notices[0], "process exited") {
+		t.Errorf("followups=%q notices=%q", h.followups, h.notices)
+	}
+	h.mu.Unlock()
 	list, _ := r.Tool("list_monitors")
 	listed, err := list.Execute(context.Background(), json.RawMessage(`{"id":"mon-1"}`), nil)
 	if err != nil || !strings.Contains(listed.Content, "dev server (service)") {
@@ -240,6 +245,8 @@ func TestCancelledMonitorDoesNotWakeAgent(t *testing.T) {
 	m := &Monitor{
 		ID:          "mon-1",
 		Name:        "dev server",
+		Kind:        kindService,
+		Prompt:      "do not deliver",
 		Command:     "bin/dev",
 		Trigger:     "exit",
 		Status:      "cancelled",
@@ -250,8 +257,8 @@ func TestCancelledMonitorDoesNotWakeAgent(t *testing.T) {
 
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if len(h.followups) != 0 {
-		t.Fatalf("cancelled monitor woke agent: %#v", h.followups)
+	if len(h.followups) != 0 || len(h.notices) != 0 {
+		t.Fatalf("cancelled monitor delivered an event: %q / %q", h.followups, h.notices)
 	}
 }
 
@@ -490,5 +497,97 @@ func TestTriggeredMonitorRemainsManaged(t *testing.T) {
 				t.Fatalf("status=%s", m.Status)
 			}
 		})
+	}
+}
+
+func TestServiceReadinessThenUnexpectedFailure(t *testing.T) {
+	for _, prompt := range []string{"", "open the browser"} {
+		t.Run(fmt.Sprintf("explicit=%t", prompt != ""), func(t *testing.T) {
+			t.Setenv("NOTCH_TEST_GATE", filepath.Join(t.TempDir(), "exit-now"))
+			r, h := setup(t)
+			tool, _ := r.Tool("monitor_command")
+			args, err := json.Marshal(commandInput{
+				Command: `printf ready; while [ ! -f "$NOTCH_TEST_GATE" ]; do sleep 0.02; done; printf '\nunable to connect\n'; exit 7`, Kind: kindService,
+				Trigger: "output_match", Pattern: "ready", Prompt: prompt,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tool.Execute(context.Background(), args, nil); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, func() bool {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				return len(h.followups)+len(h.notices) > 0
+			})
+			if err := os.WriteFile(os.Getenv("NOTCH_TEST_GATE"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, func() bool {
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				return len(h.followups) > 0 && strings.Contains(h.followups[len(h.followups)-1], "Exit code: 7")
+			})
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			last := h.followups[len(h.followups)-1]
+			if !strings.Contains(last, "unable to connect") || strings.Contains(last, "Requested follow-up") {
+				t.Fatalf("failure did not deliver separate evidence: %s", last)
+			}
+			if prompt == "" {
+				if len(h.notices) != 1 || !strings.Contains(h.notices[0], "output matched") || len(h.followups) != 1 {
+					t.Fatalf("notices=%q followups=%q", h.notices, h.followups)
+				}
+			} else if len(h.notices) != 0 || len(h.followups) != 2 || !strings.Contains(h.followups[0], "Requested follow-up:\n"+prompt) {
+				t.Fatalf("notices=%q followups=%q", h.notices, h.followups)
+			}
+		})
+	}
+}
+
+func TestServiceIntentionalStopAndTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name, command, snapshot, status string
+		wantWake, wantNotice            int
+	}{
+		{"stop on readiness", `{"command":"printf ready; exec sleep 30","kind":"service","trigger":"output_match","pattern":"ready","stopOnTrigger":true}`, "output matched", "completed", 0, 1},
+		{"timeout after readiness", `{"command":"printf ready; exec sleep 30","kind":"service","trigger":"output_match","pattern":"ready","timeoutSeconds":1,"stopOnTrigger":false}`, "timeout after", "triggered", 1, 1},
+		{"explicit completion", `{"command":"printf done","kind":"service","prompt":"review output"}`, "Requested follow-up:\nreview output", "completed", 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, h := setup(t)
+			tool, _ := r.Tool("monitor_command")
+			if _, err := tool.Execute(context.Background(), json.RawMessage(tc.command), nil); err != nil {
+				t.Fatal(err)
+			}
+			list, _ := r.Tool("list_monitors")
+			waitFor(t, func() bool {
+				result, err := list.Execute(context.Background(), json.RawMessage(`{"id":"mon-1"}`), nil)
+				h.mu.Lock()
+				defer h.mu.Unlock()
+				return err == nil && strings.Contains(result.Content, "["+tc.status+"]") && len(h.followups)+len(h.notices) >= tc.wantWake+tc.wantNotice
+			})
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if len(h.followups) != tc.wantWake || len(h.notices) != tc.wantNotice || !strings.Contains(strings.Join(append(append([]string(nil), h.followups...), h.notices...), "\n"), tc.snapshot) {
+				t.Fatalf("notices=%q followups=%q", h.notices, h.followups)
+			}
+		})
+	}
+}
+
+func TestMonitorWakeupUsesShortExcerpt(t *testing.T) {
+	h := &testHost{}
+	s := &state{host: h, registry: extension.NewRegistry()}
+	m := &Monitor{ID: "mon-1", Status: "running", Trigger: "exit", Kind: kindTask}
+	s.monitors = map[string]*Monitor{m.ID: m}
+	s.finish(m, nil, strings.Repeat("A", maxOutput)+"first-marker"+strings.Repeat("界", wakeupOutput)+"last-marker", "process exited")
+	if len(h.followups) != 1 || strings.Contains(h.followups[0], "first-marker") || !strings.Contains(h.followups[0], "last-marker") || !strings.Contains(h.followups[0], `id "mon-1"`) {
+		t.Fatalf("follow-up did not use a short, labeled excerpt: %q", h.followups)
+	}
+	result, err := s.list(listInput{ID: m.ID, IncludeOutput: true}, time.Time{})
+	if err != nil || !strings.Contains(result.Content, "first-marker") || !strings.Contains(result.Content, "last-marker") || !strings.Contains(result.Content, "tail only") {
+		t.Fatalf("longer excerpt: %v %s", err, result.Content)
 	}
 }

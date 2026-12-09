@@ -69,6 +69,7 @@ The response includes:
       "maxTokens": 8192
     },
     "thinkingLevel": "medium",
+    "effectiveThinkingLevel": "medium",
     "isStreaming": false,
     "isCompacting": false,
     "steeringMode": "one-at-a-time",
@@ -83,7 +84,7 @@ The response includes:
 }
 ```
 
-Session fields are omitted under `--no-session`. State queries remain responsive while a provider request or tool is active.
+`thinkingLevel` is the configured preference. `effectiveThinkingLevel` is `provider_default` for OpenCode Go and otherwise matches the preference. Session fields are omitted under `--no-session`. State queries remain responsive while a provider request or tool is active.
 
 ### `get_tools`
 

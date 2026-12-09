@@ -285,11 +285,11 @@ func TestReadDefaultPageAndExplicitLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(result.Content, "line\n") != 200 || !strings.Contains(result.Content, "offset=201") {
+	if strings.Count(result.Content, "line\n") != 100 || !strings.Contains(result.Content, "offset=101") {
 		t.Fatalf("default page: %q", result.Content)
 	}
-	next, err := execute(t, NewRead(dir), map[string]any{"path": "file", "offset": 201})
-	if err != nil || next.Content != strings.TrimSuffix(strings.Repeat("line\n", 50), "\n") {
+	next, err := execute(t, NewRead(dir), map[string]any{"path": "file", "offset": 101, "limit": 150})
+	if err != nil || next.Content != strings.TrimSuffix(strings.Repeat("line\n", 150), "\n") {
 		t.Fatalf("continuation: %#v, %v", next, err)
 	}
 	full, err := execute(t, NewRead(dir), map[string]any{"path": "file", "limit": 250})
@@ -341,5 +341,61 @@ func TestGrepSkipsBinaryAndNestedGitWithOverrides(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGrepBoundsMatchesAndPointsToSource(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte(strings.Repeat("needle\n", 50)+"needle last\ncontext\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tool := NewGrep(dir)
+	result, err := execute(t, tool, map[string]any{"pattern": "needle"})
+	if err != nil || result.Details["truncated"] != true || !strings.Contains(result.Content, "file.txt:50:needle") || strings.Contains(result.Content, "needle last") || !strings.Contains(result.Content, "raise limit") {
+		t.Fatalf("default grep: %#v, %v", result, err)
+	}
+	for _, args := range []map[string]any{
+		{"pattern": "needle", "limit": 51},
+		{"pattern": "needle last", "path": "file.txt", "limit": 1},
+	} {
+		result, err = execute(t, tool, args)
+		if err != nil || result.Details["truncated"] == true || !strings.Contains(result.Content, "file.txt:51:needle last") {
+			t.Fatalf("override grep: %#v, %v", result, err)
+		}
+	}
+	result, err = execute(t, NewRead(dir), map[string]any{"path": "file.txt", "offset": 51, "limit": 2})
+	if err != nil || result.Content != "needle last\ncontext" {
+		t.Fatalf("source: %#v, %v", result, err)
+	}
+	if _, err := execute(t, tool, map[string]any{"pattern": "needle", "limit": 0}); err == nil {
+		t.Fatal("expected zero limit to be rejected")
+	}
+}
+
+func TestGrepLabelsByteTruncation(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte(strings.Repeat("界", OutputLimit)+"\nneedle\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := execute(t, NewGrep(dir), map[string]any{"pattern": "界|needle", "limit": 1000})
+	if err != nil || result.Details["truncated"] != true || len(result.Content) > OutputLimit || !utf8.ValidString(result.Content) || !strings.Contains(result.Content, "Grep truncated at the output byte limit") {
+		t.Fatalf("large grep line: %d bytes, %v", len(result.Content), err)
+	}
+}
+
+func TestBashLabelsExcerptAndPreservesFailure(t *testing.T) {
+	dir := t.TempDir()
+	const lastLine = "decisive failure"
+	log := strings.Repeat("build output\n", OutputLimit) + lastLine + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "private.log"), []byte(log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := execute(t, NewBash(dir), map[string]any{"command": "cat private.log; exit 7"})
+	if err != nil || !result.IsError || result.Details["exit_code"] != 7 || result.Details["truncated"] != true || !strings.Contains(result.Content, "not the full log") || len(result.Content) > OutputLimit || strings.Contains(result.Content, lastLine) {
+		t.Fatalf("bash details=%#v, length=%d, err=%v", result.Details, len(result.Content), err)
+	}
+	result, err = execute(t, NewRead(dir), map[string]any{"path": "private.log", "offset": OutputLimit + 1})
+	if err != nil || result.Content != lastLine {
+		t.Fatalf("full log source: %#v, %v", result, err)
 	}
 }

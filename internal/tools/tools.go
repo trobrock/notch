@@ -28,13 +28,17 @@ import (
 const (
 	// OutputLimit is the largest result returned by tools which can produce
 	// unbounded output.
-	OutputLimit      = 50 * 1024
-	defaultReadLines = 200
-	maxLineBytes     = 1024 * 1024
-	builtinSource    = "builtin"
+	OutputLimit        = 50 * 1024
+	defaultReadLines   = 100
+	defaultGrepMatches = 50
+	maxLineBytes       = 1024 * 1024
+	builtinSource      = "builtin"
 )
 
-var errOutputLimit = errors.New("tool output limit reached")
+var (
+	errOutputLimit = errors.New("tool output limit reached")
+	errMatchLimit  = errors.New("grep match limit reached")
+)
 
 // RegisterBuiltins registers all built-in tools in reg.
 func RegisterBuiltins(reg *extension.Registry, cwd string) error {
@@ -119,10 +123,10 @@ func checkContext(ctx context.Context) error {
 func NewRead(cwd string) extension.Tool {
 	return extension.Tool{
 		Source: builtinSource,
-		Definition: definition("read", "Read a text file, optionally selecting a range of lines. Truncated results include line ranges and continuation guidance.", objectSchema(map[string]any{
+		Definition: definition("read", "Read a text file. Use offset and limit for a targeted excerpt. Truncated results include continuation guidance.", objectSchema(map[string]any{
 			"path":   stringProperty("File to read."),
 			"offset": map[string]any{"type": "integer", "minimum": 1, "description": "One-based first line to read."},
-			"limit":  map[string]any{"type": "integer", "minimum": 1, "description": "Maximum number of lines to read (default 200)."},
+			"limit":  map[string]any{"type": "integer", "minimum": 1, "description": "Maximum number of lines to read (default 100)."},
 		}, "path")),
 		Execute: func(ctx context.Context, raw json.RawMessage, _ func(string)) (extension.ToolResult, error) {
 			var args struct {
@@ -330,32 +334,34 @@ func NewEdit(cwd string) extension.Tool {
 }
 
 type cappedBuffer struct {
-	bytes.Buffer
+	buf       bytes.Buffer
 	limit     int
 	truncated bool
 }
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
 	original := len(p)
-	remaining := b.limit - b.Len()
+	remaining := b.limit - b.buf.Len()
 	if remaining <= 0 {
 		b.truncated = b.truncated || original != 0
 		return original, nil
 	}
 	if len(p) > remaining {
-		_, _ = b.Buffer.Write(p[:remaining])
+		_, _ = b.buf.Write(p[:remaining])
 		b.truncated = true
 		return original, nil
 	}
-	_, _ = b.Buffer.Write(p)
+	_, _ = b.buf.Write(p)
 	return original, nil
 }
+
+func (b *cappedBuffer) String() string { return b.buf.String() }
 
 // NewBash constructs the shell command tool.
 func NewBash(cwd string) extension.Tool {
 	return extension.Tool{
 		Source: builtinSource,
-		Definition: definition("bash", "Run a command with the system shell.", objectSchema(map[string]any{
+		Definition: definition("bash", "Run a command with the system shell. For checks that may produce long output, redirect both streams to a private log and preserve the command exit status.", objectSchema(map[string]any{
 			"command":    stringProperty("Shell command to execute."),
 			"cwd":        stringProperty("Working directory. Relative paths are resolved against the configured working directory."),
 			"timeout_ms": map[string]any{"type": "integer", "minimum": 1, "description": "Optional timeout in milliseconds."},
@@ -409,6 +415,8 @@ func NewBash(cwd string) extension.Tool {
 			result := extension.ToolResult{Content: output.String()}
 			details := map[string]any{}
 			if output.truncated {
+				const notice = "\n\n[Bash output truncated: this is an excerpt, not the full log. Read the original log if available.]"
+				result.Content = validPrefix(result.Content, OutputLimit-len(notice)) + notice
 				details["truncated"] = true
 			}
 			if runCtx.Err() != nil {
@@ -438,10 +446,11 @@ func NewBash(cwd string) extension.Tool {
 func NewGrep(cwd string) extension.Tool {
 	return extension.Tool{
 		Source: builtinSource,
-		Definition: definition("grep", "Search text files recursively using a Go regular expression. Skips binary files and nested .git directories by default.", objectSchema(map[string]any{
+		Definition: definition("grep", "Search text files recursively using a Go regular expression. Returns up to 50 matching lines by default. Skips binary files and nested .git directories by default.", objectSchema(map[string]any{
 			"pattern":       stringProperty("Go regular expression to search for."),
 			"path":          stringProperty("File or directory to search (defaults to '.')."),
 			"glob":          stringProperty("Optional filepath glob restricting searched files."),
+			"limit":         map[string]any{"type": "integer", "minimum": 1, "description": "Maximum number of matching lines to return (default 50), still subject to the output byte limit."},
 			"includeBinary": map[string]any{"type": "boolean", "description": "Search binary files too (default false)."},
 			"includeGit":    map[string]any{"type": "boolean", "description": "Descend into nested .git directories (default false). An explicit .git path is always searched."},
 		}, "pattern")),
@@ -450,11 +459,19 @@ func NewGrep(cwd string) extension.Tool {
 				Pattern       string `json:"pattern"`
 				Path          string `json:"path"`
 				Glob          string `json:"glob"`
+				Limit         *int   `json:"limit"`
 				IncludeBinary bool   `json:"includeBinary"`
 				IncludeGit    bool   `json:"includeGit"`
 			}
 			if err := decode(raw, &args); err != nil {
 				return extension.ToolResult{}, err
+			}
+			limit := defaultGrepMatches
+			if args.Limit != nil {
+				limit = *args.Limit
+				if limit < 1 {
+					return extension.ToolResult{}, errors.New("limit must be at least 1")
+				}
 			}
 			re, err := regexp.Compile(args.Pattern)
 			if err != nil {
@@ -476,8 +493,9 @@ func NewGrep(cwd string) extension.Tool {
 			if err != nil {
 				return extension.ToolResult{}, fmt.Errorf("grep path %q: %w", root, err)
 			}
-			var out cappedBuffer
-			out.limit = OutputLimit
+			var out strings.Builder
+			matches := 0
+			const contentLimit = OutputLimit - 256
 			search := func(path, display string) error {
 				if err := checkContext(ctx); err != nil {
 					return err
@@ -507,11 +525,19 @@ func NewGrep(cwd string) extension.Tool {
 					line++
 					text := scanner.Text()
 					if re.MatchString(text) {
+						if matches == limit {
+							return errMatchLimit
+						}
 						entry := fmt.Sprintf("%s:%d:%s\n", display, line, text)
-						_, _ = out.Write([]byte(entry))
-						if out.truncated {
+						if len(entry) > contentLimit-out.Len() {
+							if matches == 0 {
+								out.WriteString(validPrefix(entry, contentLimit-20))
+								out.WriteString(" [line truncated]")
+							}
 							return errOutputLimit
 						}
+						out.WriteString(entry)
+						matches++
 					}
 				}
 				if err := scanner.Err(); err != nil {
@@ -561,11 +587,16 @@ func NewGrep(cwd string) extension.Tool {
 			} else {
 				return extension.ToolResult{}, fmt.Errorf("grep path %q is not a regular file or directory", root)
 			}
-			if err != nil && !errors.Is(err, errOutputLimit) {
+			result := extension.ToolResult{Content: strings.TrimSuffix(out.String(), "\n")}
+			switch {
+			case errors.Is(err, errMatchLimit):
+				result.Content += fmt.Sprintf("\n\n[Grep truncated after %d matching lines. Narrow path, glob, or pattern, or raise limit to see more. Use read with the reported line numbers for source context.]", limit)
+			case errors.Is(err, errOutputLimit):
+				result.Content += "\n\n[Grep truncated at the output byte limit. Narrow path, glob, or pattern to find omitted matches. Use read for source context or a byte range for a very long line.]"
+			case err != nil:
 				return extension.ToolResult{}, fmt.Errorf("grep %q: %w", root, err)
 			}
-			result := extension.ToolResult{Content: strings.TrimSuffix(out.String(), "\n")}
-			if errors.Is(err, errOutputLimit) {
+			if err != nil {
 				result.Details = map[string]any{"truncated": true}
 			}
 			return result, nil

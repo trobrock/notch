@@ -1424,7 +1424,9 @@ func (a *App) handleAgentEvent(event agent.Event) bool {
 	case "turn_start":
 		a.state.assistant, a.state.thinking = -1, -1
 		a.state.layout.ThinkingFrame = 0
-		if a.state.layout.ThinkingLevel != "off" {
+		provider, _ := a.CurrentModel()
+		level := model.EffectiveThinkingLevel(provider, a.state.layout.ThinkingLevel)
+		if level != "off" && level != model.ThinkingProviderDefault {
 			a.state.layout.Transcript = append(a.state.layout.Transcript, TranscriptEntry{Kind: KindThinking, Pending: true})
 			a.state.thinking = len(a.state.layout.Transcript) - 1
 		}
@@ -1751,7 +1753,8 @@ func (a *App) cycleThinkingLevel() {
 			break
 		}
 	}
-	a.applyThinkingLevel(next, false)
+	provider, _ := a.CurrentModel()
+	a.applyThinkingLevel(next, model.EffectiveThinkingLevel(provider, next) == model.ThinkingProviderDefault)
 }
 
 func (a *App) setThinkingLevel(level string) {
@@ -1768,7 +1771,7 @@ func (a *App) setThinkingLevel(level string) {
 		if current == "" {
 			current = "off"
 		}
-		a.addNotice("thinking level: "+current, "notice")
+		a.reportThinkingLevel(current)
 		return
 	}
 	a.applyThinkingLevel(level, true)
@@ -1792,8 +1795,14 @@ func (a *App) applyThinkingLevel(level string, report bool) {
 	}
 	a.state.layout.ThinkingLevel = level
 	if report {
-		a.addNotice("thinking level: "+level, "notice")
+		a.reportThinkingLevel(level)
 	}
+}
+
+func (a *App) reportThinkingLevel(configured string) {
+	provider, _ := a.CurrentModel()
+	effective := model.EffectiveThinkingLevel(provider, configured)
+	a.addNotice("thinking level: "+model.ThinkingLevelLabel(effective, configured), "notice")
 }
 
 func (a *App) setTheme(name string) {
