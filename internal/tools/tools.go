@@ -47,7 +47,7 @@ func RegisterBuiltins(reg *extension.Registry, cwd string) error {
 	}
 	for _, tool := range []extension.Tool{
 		NewRead(cwd), NewWrite(cwd), NewEdit(cwd), NewBash(cwd),
-		NewGrep(cwd), NewFind(cwd), NewLS(cwd),
+		NewGrep(cwd), NewFind(cwd), NewLS(cwd), newReadToolResult(),
 	} {
 		if err := reg.RegisterTool(tool); err != nil {
 			return fmt.Errorf("register built-in tool %q: %w", tool.Definition.Name, err)
