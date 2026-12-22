@@ -20,10 +20,22 @@ type ProviderError struct {
 
 func (e *ProviderError) Error() string { return e.Message }
 
+func (e *ProviderError) ContextOverflow() bool {
+	if e.StatusCode == http.StatusRequestEntityTooLarge {
+		return true
+	}
+	switch strings.ToLower(e.Code) {
+	case "context_length_exceeded", "request_too_large", "prompt_too_long":
+		return true
+	}
+	msg := strings.ToLower(e.Message)
+	return strings.Contains(msg, "prompt is too long") || strings.Contains(msg, "maximum context length") || strings.Contains(msg, "decoded body exceeds") || strings.Contains(msg, "context_length_exceeded")
+}
+
 // Retryable reports whether this provider error represents transient service
 // pressure or an HTTP failure that is normally safe to retry.
 func (e *ProviderError) Retryable() bool {
-	if e == nil {
+	if e == nil || e.ContextOverflow() {
 		return false
 	}
 	switch e.StatusCode {
@@ -35,7 +47,7 @@ func (e *ProviderError) Retryable() bool {
 		return true
 	}
 	code := strings.ToLower(strings.TrimSpace(e.Code))
-	return strings.Contains(code, "overload") || strings.Contains(code, "rate_limit") ||
+	return code == "upstream_stream_read_error" || strings.Contains(code, "overload") || strings.Contains(code, "rate_limit") ||
 		strings.Contains(code, "temporarily_unavailable") || strings.Contains(code, "server_error")
 }
 

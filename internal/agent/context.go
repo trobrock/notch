@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/trobrock/notch/internal/delegation"
@@ -330,10 +331,14 @@ func (a *Agent) estimatedContextTokensWithDefinitionsLocked(definitions []model.
 func (a *Agent) Compact(ctx context.Context, instructions string, auto bool, emit func(Event)) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.compactLocked(ctx, instructions, auto, emit)
+	reason := "manual"
+	if auto {
+		reason = "threshold"
+	}
+	return a.compactLocked(ctx, instructions, auto, emit, reason)
 }
 
-func (a *Agent) compactLocked(ctx context.Context, instructions string, auto bool, emit func(Event)) (returnErr error) {
+func (a *Agent) compactLocked(ctx context.Context, instructions string, auto bool, emit func(Event), reason string) (returnErr error) {
 	if emit == nil {
 		emit = func(Event) {}
 	}
@@ -349,19 +354,22 @@ func (a *Agent) compactLocked(ctx context.Context, instructions string, auto boo
 	recent := cloneMessages(a.messages[split:])
 	before := a.contextUsageLocked()
 	emit(Event{
-		Type: "compaction_start", Auto: auto, ContextUsage: &before,
+		Type: "compaction_start", CompactionReason: reason, Auto: auto, ContextUsage: &before,
 		Usage: &Usage{InputTokens: before.Tokens},
 	})
 	var terminalUsage *Usage
 	defer func() {
 		after := a.contextUsageLocked()
 		terminal := Event{
-			Type: "compaction_end", Auto: auto, Aborted: returnErr != nil,
+			Type: "compaction_end", CompactionReason: reason, Auto: auto, Aborted: returnErr != nil,
 			Canceled:     errors.Is(returnErr, context.Canceled) || errors.Is(returnErr, context.DeadlineExceeded),
 			ContextUsage: &after, Usage: terminalUsage,
 		}
 		if returnErr != nil {
 			terminal.Text = returnErr.Error()
+			hookCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			_, _ = a.registry.RunHooksBestEffort(hookCtx, "session_compact_failed", map[string]any{"auto": auto, "reason": reason, "canceled": terminal.Canceled, "error": terminal.Text, "will_retry": terminal.WillRetry})
 		}
 		emit(terminal)
 	}()
@@ -409,7 +417,7 @@ Preserve exact paths, identifiers, commands, errors, user decisions, current imp
 	if maxTokens <= 0 || maxTokens > 4096 {
 		maxTokens = 4096
 	}
-	response, err := a.streamWithRetryMode(ctx, model.Request{
+	response, err, _ := a.streamWithRetryMode(ctx, model.Request{
 		Model:        a.model,
 		SystemPrompt: summaryPrompt,
 		Messages:     []model.Message{model.TextMessage("user", payload)},
@@ -419,20 +427,22 @@ Preserve exact paths, identifiers, commands, errors, user decisions, current imp
 	if err != nil {
 		return fmt.Errorf("compact conversation: summarize: %w", err)
 	}
+	usage := a.responseUsage(response, "none", a.providerName, a.model)
+	terminalUsage = &usage
 	if err := a.appendUsage(response, delegation.Usage{}, "none", a.providerName, a.model); err != nil {
 		return fmt.Errorf("compact conversation: persist usage: %w", err)
+	}
+	switch response.StopReason {
+	case "", "stop", "end_turn", "stop_sequence":
+	default:
+		return fmt.Errorf("compact conversation: incomplete summary (%s)", response.StopReason)
 	}
 	summary := responseText(response.Content)
 	if summary == "" {
 		return errors.New("compact conversation: provider returned an empty summary")
 	}
 
-	usage := a.responseUsage(response, "none", a.providerName, a.model)
-	if err := a.applyCompactionLocked(summary, recent, auto); err != nil {
-		return err
-	}
-	terminalUsage = &usage
-	return nil
+	return a.applyCompactionLocked(summary, recent, auto)
 }
 
 func (a *Agent) applyCompactionLocked(summary string, recent []model.Message, auto bool) error {

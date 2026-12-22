@@ -2359,3 +2359,155 @@ func TestEffectiveThinkingTracksProviderWithoutChangingPreference(t *testing.T) 
 		t.Fatalf("changes = %v, last request level = %q", changes, p.requests[len(p.requests)-1].ReasoningLevel)
 	}
 }
+
+type overflowProvider struct {
+	cost            *float64
+	requests        []model.Request
+	visible, repeat bool
+}
+
+func (p *overflowProvider) Stream(_ context.Context, r model.Request, send func(model.StreamEvent)) (model.Response, error) {
+	p.requests = append(p.requests, r)
+	if len(p.requests) == 1 || (p.repeat && len(p.requests) > 2) {
+		if p.visible {
+			send(model.StreamEvent{Type: "text_delta", Text: "partial"})
+		}
+		return model.Response{}, &model.ProviderError{StatusCode: 413, Message: "too large"}
+	}
+	return model.Response{CostUSD: p.cost, Content: model.TextMessage("assistant", "summary").Content, StopReason: "end_turn"}, nil
+}
+func TestOverflowRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		visible, repeat, disabled bool
+		want                      int
+		fail                      bool
+	}{{"recover", false, false, false, 3, false}, {"once", false, true, false, 3, true}, {"visible", true, false, false, 1, true}, {"disabled", false, false, true, 1, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &overflowProvider{visible: tc.visible, repeat: tc.repeat}
+			a, err := New(Config{Provider: p, Registry: extension.NewRegistry(), Model: "m", Compaction: CompactionConfig{Enabled: !tc.disabled, ContextWindow: 128000, ReserveTokens: 16384, KeepRecentTokens: 1}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.messages = []model.Message{model.TextMessage("user", "old"), model.TextMessage("assistant", "answer")}
+			starts := 0
+			err = a.Prompt(context.Background(), "new", func(e Event) {
+				if e.Type == "turn_start" {
+					starts++
+				}
+				if e.Type == "compaction_start" && e.CompactionReason != "overflow" {
+					t.Error(e.CompactionReason)
+				}
+			})
+			if (err != nil) != tc.fail || len(p.requests) != tc.want || starts != 1 {
+				t.Fatalf("err=%v calls=%d starts=%d", err, len(p.requests), starts)
+			}
+			if tc.want == 3 && !compactionSummaryMessage(p.requests[2].Messages[0]) {
+				t.Fatal("did not rebuild request")
+			}
+		})
+	}
+}
+func TestRejectTruncatedSummary(t *testing.T) {
+	for _, reason := range []string{"max_tokens", "content_filter", "incomplete"} {
+		reg := extension.NewRegistry()
+		failed := false
+		reg.On("session_compact_failed", "test", func(_ context.Context, e map[string]any) (map[string]any, error) {
+			failed = e["reason"] == "manual" && e["error"] != ""
+			return nil, nil
+		})
+		a, err := New(Config{Registry: reg, Provider: responseProvider{model.Response{StopReason: reason, Content: model.TextMessage("assistant", "partial").Content}}, Model: "m", Compaction: CompactionConfig{KeepRecentTokens: 1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.messages = []model.Message{model.TextMessage("user", "old"), model.TextMessage("assistant", "answer"), model.TextMessage("user", "new")}
+		before := cloneMessages(a.messages)
+		if err := a.Compact(context.Background(), "", false, nil); err == nil || !failed || !reflect.DeepEqual(a.messages, before) {
+			t.Fatalf("err=%v failed=%v history=%v", err, failed, a.messages)
+		}
+	}
+}
+func TestTurnCompleteLuaStop(t *testing.T) {
+	reg := extension.NewRegistry()
+	dir := t.TempDir()
+	m := luaext.NewManager(reg, nil)
+	defer m.Close()
+	if err := os.WriteFile(filepath.Join(dir, "stop.lua"), []byte(`notch.on("turn_complete",function(e) return {stop=#e.tools==3 and e.tools[1].is_error and e.total_usage.input_tokens==0} end)`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.LoadDirs(dir); err != nil {
+		t.Fatal(err)
+	}
+	p := &parallelToolProvider{}
+	a, err := New(Config{Registry: reg, Provider: p, Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Prompt(context.Background(), "test", nil); err != nil {
+		t.Fatal(err)
+	}
+	if p.calls != 1 || len(a.messages) != 3 || len(a.messages[2].Content) != 3 {
+		t.Fatalf("calls=%d messages=%v", p.calls, a.messages)
+	}
+}
+func TestCancelToolBatch(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reg := extension.NewRegistry()
+	var started atomic.Int32
+	if err := reg.RegisterTool(extension.Tool{Definition: model.ToolDefinition{Name: "parallel_test", InputSchema: map[string]any{"type": "object"}}, Execute: func(context.Context, json.RawMessage, func(string)) (extension.ToolResult, error) {
+		started.Add(1)
+		cancel()
+		return extension.ToolResult{Content: "done"}, nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	calls := make([]model.Block, 20)
+	for i := range calls {
+		calls[i] = model.Block{ID: fmt.Sprint(i), Name: "parallel_test"}
+	}
+	ends := 0
+	results := (&Agent{registry: reg}).executeTools(ctx, calls, func(e Event) {
+		if e.Type == "tool_end" {
+			ends++
+		}
+	})
+	done := 0
+	for i, r := range results {
+		if r.call.ID != calls[i].ID {
+			t.Fatal("reordered")
+		}
+		if !r.result.IsError {
+			done++
+		} else if r.result.Content != context.Canceled.Error() {
+			t.Fatal(r.result)
+		}
+	}
+	if done < 1 || done > 8 || done != int(started.Load()) || ends != len(calls) {
+		t.Fatalf("done=%d started=%d ends=%d", done, started.Load(), ends)
+	}
+}
+
+func TestOverflowChecksCompactionCostBeforeRetry(t *testing.T) {
+	cost := 1.5
+	for _, tc := range []struct {
+		cost *float64
+		want error
+	}{{nil, ErrPricingUnknown}, {&cost, ErrMaxCost}} {
+		p := &overflowProvider{cost: tc.cost}
+		a, err := New(Config{Provider: p, Registry: extension.NewRegistry(), Model: "unknown", MaxCostUSD: 1, Compaction: CompactionConfig{Enabled: true, ContextWindow: 128000, ReserveTokens: 16384, KeepRecentTokens: 1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.messages = []model.Message{model.TextMessage("user", "old"), model.TextMessage("assistant", "answer")}
+		var end Event
+		err = a.Prompt(context.Background(), "new", func(e Event) {
+			if e.Type == "run_end" {
+				end = e
+			}
+		})
+		if !errors.Is(err, tc.want) || len(p.requests) != 2 || !reflect.DeepEqual(end.TotalCostUSD, tc.cost) {
+			t.Fatalf("err=%v requests=%d cost=%v", err, len(p.requests), end.TotalCostUSD)
+		}
+	}
+}
