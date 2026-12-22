@@ -52,3 +52,17 @@ func TestParseRetryAfter(t *testing.T) {
 		t.Fatalf("date=%v", got)
 	}
 }
+
+func TestContextOverflowClassification(t *testing.T) {
+	for _, e := range []*ProviderError{{Code: "context_length_exceeded"}, {Message: "prompt is too long: 100"}, {StatusCode: 503, Message: "decoded body exceeds 50331648 bytes"}, {StatusCode: 413}} {
+		if !e.ContextOverflow() || e.Retryable() {
+			t.Errorf("classification: %+v", *e)
+		}
+	}
+	if e := (&ProviderError{StatusCode: 400, Message: "req_413_503"}); e.ContextOverflow() || e.Retryable() {
+		t.Fatal("request ID misclassified")
+	}
+	if !(&ProviderError{Code: "upstream_stream_read_error"}).Retryable() {
+		t.Fatal("stream failure not transient")
+	}
+}

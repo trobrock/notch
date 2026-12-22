@@ -48,9 +48,10 @@ func validUTF8Suffix(value string, limit int) int {
 }
 
 type ToolResult struct {
-	Content string         `json:"content"`
-	IsError bool           `json:"is_error,omitempty"`
-	Details map[string]any `json:"details,omitempty"`
+	DurationMS int64          `json:"duration_ms,omitempty"`
+	Content    string         `json:"content"`
+	IsError    bool           `json:"is_error,omitempty"`
+	Details    map[string]any `json:"details,omitempty"`
 }
 
 type ToolHandler func(ctx context.Context, args json.RawMessage, onUpdate func(string)) (ToolResult, error)

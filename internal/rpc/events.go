@@ -79,16 +79,22 @@ func (a *eventAdapter) Handle(event agent.Event) {
 		_ = a.server.write(map[string]any{"type": "queue_update", "steering": steering, "followUp": followUp})
 	case "compaction_start":
 		a.server.setCompacting(true)
-		reason := "manual"
-		if event.Auto {
-			reason = "threshold"
+		reason := event.CompactionReason
+		if reason == "" {
+			reason = "manual"
+			if event.Auto {
+				reason = "threshold"
+			}
 		}
 		_ = a.server.write(map[string]any{"type": "compaction_start", "reason": reason})
 	case "compaction_end":
 		a.server.setCompacting(false)
-		reason := "manual"
-		if event.Auto {
-			reason = "threshold"
+		reason := event.CompactionReason
+		if reason == "" {
+			reason = "manual"
+			if event.Auto {
+				reason = "threshold"
+			}
 		}
 		result := map[string]any{
 			"type": "compaction_end", "reason": reason,
@@ -184,14 +190,14 @@ func (a *eventAdapter) endTool(event agent.Event) {
 		content, isError, details = event.Result.Content, event.Result.IsError, event.Result.Details
 	}
 	result := map[string]any{
-		"role": "toolResult", "toolCallId": event.ToolCallID, "toolName": event.ToolName,
+		"role": "toolResult", "durationMs": event.DurationMS, "toolCallId": event.ToolCallID, "toolName": event.ToolName,
 		"content": []map[string]any{{"type": "text", "text": content}},
 		"isError": isError, "timestamp": time.Now().UnixMilli(),
 	}
 	if details != nil {
 		result["details"] = details
 	}
-	_ = a.server.write(map[string]any{"type": "tool_execution_end", "toolCallId": event.ToolCallID, "toolName": event.ToolName, "result": map[string]any{"content": result["content"], "details": details}, "isError": isError})
+	_ = a.server.write(map[string]any{"type": "tool_execution_end", "durationMs": event.DurationMS, "toolCallId": event.ToolCallID, "toolName": event.ToolName, "result": map[string]any{"content": result["content"], "details": details}, "isError": isError})
 	_ = a.server.write(map[string]any{"type": "message_start", "message": result})
 	_ = a.server.write(map[string]any{"type": "message_end", "message": result})
 	if a.current != nil {

@@ -59,27 +59,29 @@ type QueuedMessage struct {
 }
 
 type Event struct {
-	Type            string                `json:"type"`
-	Text            string                `json:"text,omitempty"`
-	ToolName        string                `json:"tool_name,omitempty"`
-	ToolCallID      string                `json:"tool_call_id,omitempty"`
-	ToolUpdateMode  string                `json:"tool_update_mode,omitempty"`
-	Arguments       json.RawMessage       `json:"arguments,omitempty"`
-	Result          *extension.ToolResult `json:"result,omitempty"`
-	Usage           *Usage                `json:"usage,omitempty"`
-	ContextUsage    *ContextUsage         `json:"context_usage,omitempty"`
-	Auto            bool                  `json:"auto,omitempty"`
-	Aborted         bool                  `json:"aborted,omitempty"`
-	Canceled        bool                  `json:"canceled,omitempty"`
-	WillRetry       bool                  `json:"will_retry,omitempty"`
-	Queue           []QueuedMessage       `json:"queue,omitempty"`
-	Queued          *QueuedMessage        `json:"queued,omitempty"`
-	Message         *model.Message        `json:"message,omitempty"`
-	StopReason      string                `json:"stop_reason,omitempty"`
-	DelegationUsage *delegation.Usage     `json:"delegation_usage,omitempty"`
-	Attempt         int                   `json:"attempt,omitempty"`
-	MaxAttempts     int                   `json:"max_attempts,omitempty"`
-	DelayMS         int64                 `json:"delay_ms,omitempty"`
+	CompactionReason string                `json:"compaction_reason,omitempty"`
+	DurationMS       int64                 `json:"duration_ms,omitempty"`
+	Type             string                `json:"type"`
+	Text             string                `json:"text,omitempty"`
+	ToolName         string                `json:"tool_name,omitempty"`
+	ToolCallID       string                `json:"tool_call_id,omitempty"`
+	ToolUpdateMode   string                `json:"tool_update_mode,omitempty"`
+	Arguments        json.RawMessage       `json:"arguments,omitempty"`
+	Result           *extension.ToolResult `json:"result,omitempty"`
+	Usage            *Usage                `json:"usage,omitempty"`
+	ContextUsage     *ContextUsage         `json:"context_usage,omitempty"`
+	Auto             bool                  `json:"auto,omitempty"`
+	Aborted          bool                  `json:"aborted,omitempty"`
+	Canceled         bool                  `json:"canceled,omitempty"`
+	WillRetry        bool                  `json:"will_retry,omitempty"`
+	Queue            []QueuedMessage       `json:"queue,omitempty"`
+	Queued           *QueuedMessage        `json:"queued,omitempty"`
+	Message          *model.Message        `json:"message,omitempty"`
+	StopReason       string                `json:"stop_reason,omitempty"`
+	DelegationUsage  *delegation.Usage     `json:"delegation_usage,omitempty"`
+	Attempt          int                   `json:"attempt,omitempty"`
+	MaxAttempts      int                   `json:"max_attempts,omitempty"`
+	DelayMS          int64                 `json:"delay_ms,omitempty"`
 	*SessionInfo
 	NumTurns       int      `json:"num_turns"`
 	WallMS         int64    `json:"wall_ms"`
@@ -611,6 +613,30 @@ func (a *Agent) promptWithStart(ctx context.Context, text string, emit func(Even
 		}
 	}
 
+	checkBudget := func() error {
+		if a.maxCostUSD > 0 {
+			if !costKnown {
+				return ErrPricingUnknown
+			}
+			if totals.CostUSD != nil && *totals.CostUSD >= a.maxCostUSD {
+				return ErrMaxCost
+			}
+		}
+		return nil
+	}
+	autoCompact := func(reason string) error {
+		err := a.compactLocked(ctx, "", true, func(e Event) {
+			if e.Type == "compaction_end" && e.Usage != nil {
+				addUsage(&totals, *e.Usage)
+				costKnown = costKnown && e.Usage.CostUSD != nil
+			}
+			emit(e)
+		}, reason)
+		if err != nil {
+			return err
+		}
+		return checkBudget()
+	}
 	for turn := 0; ; turn++ {
 		if a.maxTurns > 0 && turn >= a.maxTurns {
 			return ErrMaxTurns
@@ -636,32 +662,52 @@ func (a *Agent) promptWithStart(ctx context.Context, text string, emit func(Even
 		}
 
 		if a.shouldAutoCompactLocked() {
-			if compactErr := a.compactLocked(ctx, "", true, emit); compactErr != nil && !errors.Is(compactErr, ErrNothingToCompact) {
+			if compactErr := autoCompact("threshold"); compactErr != nil && !errors.Is(compactErr, ErrNothingToCompact) {
 				return compactErr
 			}
 		}
-		requestMessages, savedToolResults := contextWithToolExcerpts(a.messages, a.canRecoverToolResults())
-		contextEvent, contextErr := a.registry.RunHooks(ctx, "context", map[string]any{"messages": requestMessages, "turn": turn})
-		if contextErr != nil {
-			return contextErr
-		}
-		if replacement, ok := decodeHookMessages(contextEvent["messages"]); ok {
-			requestMessages = replacement
-		}
-		var cleaned, repaired int
-		requestMessages, cleaned, repaired = model.CleanAndRepairMessages(requestMessages, invalidToolCallInputMessage)
-		if cleaned != 0 || repaired != 0 {
-			log.Printf("warning: cleaned %d invalid tool-call argument value and repaired %d missing result before provider request", cleaned, repaired)
-		}
-		emit(Event{Type: "turn_start"})
-		_, _ = a.registry.RunHooks(ctx, "agent_start", map[string]any{"model": a.model, "turn": turn})
-		definitions := a.registry.Definitions()
-		requestEstimate := a.estimatedContextTokensWithDefinitionsLocked(definitions)
+		var requestEstimate int
 		requestProvider, requestModel := a.providerName, a.model
-		request := model.Request{Model: requestModel, SystemPrompt: system, Messages: requestMessages,
-			Tools: definitions, MaxTokens: a.maxTokens, ReasoningLevel: a.ThinkingLevel(),
-			CacheRetention: a.cacheRetention, CacheKey: a.cacheKey}
-		response, err := a.streamWithRetry(ctx, request, emit)
+		var response model.Response
+		var requestMessages []model.Message
+		var savedToolResults map[string]extension.SavedToolResult
+		recovered := false
+		for {
+			requestMessages, savedToolResults = contextWithToolExcerpts(a.messages, a.canRecoverToolResults())
+			contextEvent, contextErr := a.registry.RunHooks(ctx, "context", map[string]any{"messages": requestMessages, "turn": turn})
+			if contextErr != nil {
+				return contextErr
+			}
+			if replacement, ok := decodeHookMessages(contextEvent["messages"]); ok {
+				requestMessages = replacement
+			}
+			var cleaned, repaired int
+			requestMessages, cleaned, repaired = model.CleanAndRepairMessages(requestMessages, invalidToolCallInputMessage)
+			if cleaned != 0 || repaired != 0 {
+				log.Printf("warning: cleaned %d invalid tool-call argument value and repaired %d missing result before provider request", cleaned, repaired)
+			}
+			if !recovered {
+				emit(Event{Type: "turn_start"})
+				_, _ = a.registry.RunHooks(ctx, "agent_start", map[string]any{"model": a.model, "turn": turn})
+			}
+			definitions := a.registry.Definitions()
+			requestEstimate = a.estimatedContextTokensWithDefinitionsLocked(definitions)
+			request := model.Request{Model: requestModel, SystemPrompt: system, Messages: requestMessages,
+				Tools: definitions, MaxTokens: a.maxTokens, ReasoningLevel: a.ThinkingLevel(),
+				CacheRetention: a.cacheRetention, CacheKey: a.cacheKey}
+			var overflow bool
+			response, err, overflow = a.streamWithRetryMode(ctx, request, emit, true)
+			if !overflow || recovered || !a.compaction.Enabled || ctx.Err() != nil {
+				break
+			}
+			if compactErr := autoCompact("overflow"); compactErr != nil {
+				if !errors.Is(compactErr, ErrNothingToCompact) {
+					err = errors.Join(err, compactErr)
+				}
+				break
+			}
+			recovered = true
+		}
 		if err != nil {
 			_, _ = a.registry.RunHooks(ctx, "agent_error", map[string]any{"message": err.Error(), "model": a.model, "turn": turn})
 			emit(Event{Type: "error", Text: err.Error()})
@@ -716,6 +762,7 @@ func (a *Agent) promptWithStart(ctx context.Context, text string, emit func(Even
 		emit(Event{Type: "turn_end", Usage: usage, ContextUsage: &contextUsage, Message: &assistant, StopReason: response.StopReason})
 		var delegatedTotals delegation.Usage
 		calls := toolCalls(response.Content)
+		outcomes := make([]map[string]any, 0, len(calls))
 		if len(calls) != 0 {
 			toolCtx := extension.WithContextToolResults(ctx, requestMessages)
 			toolCtx = extension.WithSavedToolResults(toolCtx, requestMessages, savedToolResults)
@@ -726,6 +773,7 @@ func (a *Agent) promptWithStart(ctx context.Context, text string, emit func(Even
 					running := delegatedTotals
 					emit(Event{Type: "delegation_usage", DelegationUsage: &running})
 				}
+				outcomes = append(outcomes, map[string]any{"id": call.ID, "name": call.Name, "is_error": result.IsError, "duration_ms": result.DurationMS})
 				results = append(results, model.Block{Type: "tool_result", ToolUseID: call.ID, Text: result.Content, IsError: result.IsError})
 			}
 			if len(calls) == 1 {
@@ -764,13 +812,19 @@ func (a *Agent) promptWithStart(ctx context.Context, text string, emit func(Even
 			return err
 		}
 
-		if a.maxCostUSD > 0 {
-			if !costKnown {
-				return ErrPricingUnknown
-			}
-			if totals.CostUSD != nil && *totals.CostUSD >= a.maxCostUSD {
-				return ErrMaxCost
-			}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		complete, hookErr := a.registry.RunHooks(ctx, "turn_complete", map[string]any{"turn": turn, "stop_reason": response.StopReason, "usage": turnUsage, "total_usage": totals, "cost_known": costKnown, "tools": outcomes})
+		if hookErr != nil {
+			return hookErr
+		}
+		if err := checkBudget(); err != nil {
+			return err
+		}
+		if halt, _ := complete["stop"].(bool); halt {
+			stop = "extension_stop"
+			return nil
 		}
 		if queued, ok := a.takeQueued("steer"); ok {
 			maxTokenContinuations = 0
@@ -864,11 +918,7 @@ func addUsage(total *Usage, current Usage) {
 	}
 }
 
-func (a *Agent) streamWithRetry(ctx context.Context, request model.Request, emit func(Event)) (model.Response, error) {
-	return a.streamWithRetryMode(ctx, request, emit, true)
-}
-
-func (a *Agent) streamWithRetryMode(ctx context.Context, request model.Request, emit func(Event), forwardOutput bool) (model.Response, error) {
+func (a *Agent) streamWithRetryMode(ctx context.Context, request model.Request, emit func(Event), forwardOutput bool) (model.Response, error, bool) {
 	for attempt := 1; ; attempt++ {
 		emitted := false
 		response, err := a.provider.Stream(ctx, request, func(event model.StreamEvent) {
@@ -882,13 +932,14 @@ func (a *Agent) streamWithRetryMode(ctx context.Context, request model.Request, 
 			}
 		})
 		if err == nil {
-			return response, nil
+			return response, nil, false
 		}
 		retryable, retryAfter := model.RetryInfo(err)
 		// Retrying after visible output would duplicate content because provider
 		// streams cannot be rolled back safely.
 		if !retryable || emitted || attempt >= a.retry.MaxAttempts {
-			return model.Response{}, err
+			var pe *model.ProviderError
+			return model.Response{}, err, !emitted && errors.As(err, &pe) && pe.ContextOverflow()
 		}
 		delay := a.retryDelay(attempt, retryAfter)
 		emit(Event{Type: "provider_retry", Text: err.Error(), Attempt: attempt + 1, MaxAttempts: a.retry.MaxAttempts, DelayMS: delay.Milliseconds()})
@@ -898,7 +949,7 @@ func (a *Agent) streamWithRetryMode(ctx context.Context, request model.Request, 
 			if !timer.Stop() {
 				<-timer.C
 			}
-			return model.Response{}, ctx.Err()
+			return model.Response{}, ctx.Err(), false
 		case <-timer.C:
 		}
 	}
@@ -1055,13 +1106,19 @@ func (a *Agent) executeTools(ctx context.Context, calls []model.Block, emit func
 		emit(event)
 		emitMu.Unlock()
 	}
+	const parallelism = 8
+	slots := make(chan struct{}, parallelism)
 	var wg sync.WaitGroup
 	for i, call := range calls {
+		run := func() { results[i] = executedTool{call: call, result: a.executeTool(ctx, call, serializedEmit)} }
+		if call.Name == "edit" || call.Name == "write" {
+			wg.Wait()
+			run()
+			continue
+		}
+		slots <- struct{}{}
 		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			results[i] = executedTool{call: call, result: a.executeTool(ctx, call, serializedEmit)}
-		}()
+		go func() { defer wg.Done(); defer func() { <-slots }(); run() }()
 	}
 	wg.Wait()
 	return results
@@ -1073,6 +1130,14 @@ func (a *Agent) canRecoverToolResults() bool {
 }
 
 func (a *Agent) executeTool(ctx context.Context, call model.Block, emit func(Event)) extension.ToolResult {
+	fail := func(err error) extension.ToolResult {
+		result := extension.ToolResult{Content: err.Error(), IsError: true}
+		emit(Event{Type: "tool_end", ToolName: call.Name, ToolCallID: call.ID, Result: &result})
+		return result
+	}
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
 	if call.IsError {
 		result := extension.ToolResult{Content: invalidToolCallInputMessage, IsError: true}
 		emit(Event{Type: "tool_end", ToolName: call.Name, ToolCallID: call.ID, Result: &result})
@@ -1087,7 +1152,7 @@ func (a *Agent) executeTool(ctx context.Context, call model.Block, emit func(Eve
 		"name": call.Name, "id": call.ID, "arguments": eventArgs,
 	})
 	if err != nil {
-		return extension.ToolResult{Content: err.Error(), IsError: true}
+		return fail(err)
 	}
 	if denied, _ := intercepted["denied"].(bool); denied {
 		reason, _ := intercepted["reason"].(string)
@@ -1113,11 +1178,21 @@ func (a *Agent) executeTool(ctx context.Context, call model.Block, emit func(Eve
 		emit(Event{Type: "tool_end", ToolName: call.Name, ToolCallID: call.ID, Result: &result})
 		return result
 	}
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
 	emit(Event{Type: "tool_start", ToolName: call.Name, ToolCallID: call.ID, Arguments: append(json.RawMessage(nil), call.Arguments...)})
-	_, _ = a.registry.RunHooks(ctx, "tool_execution_start", map[string]any{"name": call.Name, "id": call.ID})
+	if _, err := a.registry.RunHooks(ctx, "tool_execution_start", map[string]any{"name": call.Name, "id": call.ID}); err != nil {
+		return fail(err)
+	}
+	if err := ctx.Err(); err != nil {
+		return fail(err)
+	}
+	started := time.Now()
 	result, execErr := tool.Execute(ctx, call.Arguments, func(update string) {
 		emit(Event{Type: "tool_update", ToolName: call.Name, ToolCallID: call.ID, ToolUpdateMode: tool.UpdateMode, Text: update})
 	})
+	elapsed := time.Since(started).Milliseconds()
 	if execErr != nil {
 		result = extension.ToolResult{Content: execErr.Error(), IsError: true}
 	}
@@ -1128,7 +1203,7 @@ func (a *Agent) executeTool(ctx context.Context, call model.Block, emit func(Eve
 		hookCtx, cancelHook = context.WithTimeout(context.WithoutCancel(ctx), toolExecutionEndCleanupTimeout)
 	}
 	_, hookErr := a.registry.RunHooks(hookCtx, "tool_execution_end", map[string]any{
-		"name": call.Name, "id": call.ID, "content": result.Content, "is_error": result.IsError,
+		"name": call.Name, "id": call.ID, "content": result.Content, "is_error": result.IsError, "duration_ms": elapsed,
 	})
 	cancelHook()
 	if hookErr != nil {
@@ -1140,6 +1215,7 @@ func (a *Agent) executeTool(ctx context.Context, call model.Block, emit func(Eve
 	if result.IsError && strings.TrimSpace(result.Content) == "" {
 		result.Content = "tool execution failed without an error message"
 	}
-	emit(Event{Type: "tool_end", ToolName: call.Name, ToolCallID: call.ID, Result: &result})
+	result.DurationMS = elapsed
+	emit(Event{Type: "tool_end", DurationMS: elapsed, ToolName: call.Name, ToolCallID: call.ID, Result: &result})
 	return result
 }

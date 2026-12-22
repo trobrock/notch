@@ -622,6 +622,9 @@ func (p *provider) Stream(ctx context.Context, req model.Request, onEvent func(m
 				result.StopReason = "max_tokens"
 			} else {
 				result.StopReason = envelope.Response.IncompleteDetails.Reason
+				if result.StopReason == "" {
+					result.StopReason = "incomplete"
+				}
 			}
 			return true, nil
 		case "response.failed":

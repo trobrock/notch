@@ -145,6 +145,7 @@ The current agent emits these hook names and fields:
 - `agent_start`: emitted immediately before each provider request with `model` and `turn`.
 - `agent_error`: emitted when a provider request fails with `message`, `model`, and `turn`.
 - `context`: receives the trimmed model-request `messages` and `turn`; returning `messages` replaces that request context without changing durable history.
+- `session_compact_failed`: best-effort after a started compaction fails. Receives `reason` (`manual`, `threshold`, or `overflow`), `auto`, `error`, `canceled`, and `will_retry`. Return fields are ignored.
 - `session_before_compact`: receives `auto`, `instructions`, usage, old messages, and recent messages. It may replace `instructions` or return a non-empty `summary` to supply the compaction summary directly.
 
 ### `session_start`
@@ -212,7 +213,7 @@ Return fields are currently ignored, but an error aborts normal handling for tha
 Runs after execution, including when the tool is canceled:
 
 ```json
-{"name":"read","id":"call-id","content":"...","is_error":false}
+{"name":"read","id":"call-id","content":"...","is_error":false,"duration_ms":12}
 ```
 
 If the tool context is already canceled when execution returns, end hooks receive a fresh context with a five-second deadline so they can perform cleanup. Otherwise they retain the original tool context and its normal cancellation behavior. Return fields are currently ignored. A hook error replaces the tool result with an error.
@@ -262,6 +263,18 @@ Runs after each assistant message has been appended to durable history, includin
 ```
 
 This hook is observational. Return fields are ignored, and hook failures do not change the agent run.
+
+### `turn_complete`
+
+Runs after a successful model turn, once tool results and usage have been saved, before continuing or consuming queued input. Canceled runs skip this hook. `turn` is zero-based. `usage` covers this model response; `total_usage` includes prior turns and delegated work in this run. Check `cost_known` before using cost. `stop_reason` describes the response. `tools` lists `id`, `name`, `is_error`, and handler `duration_ms` in call order. Return `stop=true` to end the run without another model request or `agent_end` follow-up.
+
+```lua
+notch.on("turn_complete", function(event)
+  for _, tool in ipairs(event.tools) do
+    if tool.name == "write" and tool.is_error then return {stop=true} end
+  end
+end)
+```
 
 ### `agent_end`
 

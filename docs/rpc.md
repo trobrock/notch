@@ -277,3 +277,9 @@ Close stdin or terminate the process when the client is done. Closing stdin canc
 ## Current compatibility boundary
 
 Notch does not yet implement Pi RPC model switching, session switching/forking, message/entry export, direct bash commands, extension UI dialogs, image input, retry controls, or compaction commands. The command/response envelope, request IDs, prompt queue behavior, core state fields, and core streaming event names above are the supported subset.
+
+### Recovery and tool timing
+
+`tool_execution_end` and its live tool-result message include `durationMs` (handler time, zero for skipped calls or sub-millisecond work). Batches run up to eight handlers concurrently. Built-in `write` and `edit` calls wait for preceding handlers and finish before later handlers start. Other tools, including shell commands, may still overlap.
+
+Compaction events can also report `reason: "overflow"`. With automatic compaction enabled, a provider input-size rejection before streamed output can trigger one compaction and request rebuild per turn. Incomplete summaries that hit the output limit do not replace history.
