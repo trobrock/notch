@@ -93,6 +93,7 @@ type App struct {
 }
 
 type appState struct {
+	loop   *promptLoop
 	layout LayoutState
 	editor *Editor
 
@@ -447,6 +448,7 @@ func (a *App) Run(ctx context.Context) (retErr error) {
 	if err != nil {
 		return err
 	}
+	defer a.stopLoop()
 	a.state.layout.Width, a.state.layout.Height = width, height
 	for _, event := range pending {
 		a.applyEvent(ctx, event)
@@ -600,6 +602,11 @@ func (a *App) Run(ctx context.Context) (retErr error) {
 			}
 		case <-deltaC:
 			dirty = flushDelta(true)
+		case <-a.loopTick():
+			if ctx.Err() == nil {
+				a.runLoopPass(ctx)
+				dirty = true
+			}
 		case <-thinkingC:
 			thinkingTimer, thinkingC = nil, nil
 			a.state.layout.ThinkingFrame++
@@ -983,6 +990,14 @@ func (a *App) handleKey(runCtx context.Context, key KeyEvent) (changed, exit boo
 		if len(a.state.layout.CommandSuggestions) != 0 && (a.state.commandHelp || !a.completionIsExact()) {
 			return a.acceptCommandCompletion(), false
 		}
+		if text := strings.TrimSpace(e.Text()); strings.HasPrefix(text, "/") {
+			if name, args := slashParts(text); name == "loop" {
+				e.AddHistory(e.Text())
+				e.Clear()
+				a.loopCommand(runCtx, args)
+				return true, false
+			}
+		}
 		if a.state.activeModel {
 			mode := "steer"
 			if key.Key == KeyAltEnter {
@@ -1343,6 +1358,9 @@ func (a *App) submit(runCtx context.Context, input string) bool {
 		return true
 	}
 
+	return a.startPrompt(runCtx, input, expanded)
+}
+func (a *App) startPrompt(runCtx context.Context, input, expanded string) bool {
 	a.state.layout.Transcript = append(a.state.layout.Transcript, TranscriptEntry{Kind: KindUser, Text: input})
 	a.state.layout.ScrollOffset = 0
 	a.state.layout.Status = "thinking"
@@ -1376,6 +1394,16 @@ func (a *App) agentEventPoster(ctx context.Context) func(agent.Event) {
 }
 
 func (a *App) finishPrompt(err error) bool {
+	if l := a.state.loop; l != nil && l.timer == nil {
+		if err != nil {
+			a.stopLoop()
+			a.addNotice("Loop stopped after an unsuccessful pass", "notice")
+		} else {
+			l.next = time.Now().Add(l.delay)
+			l.timer = a.newTimer(l.delay)
+			a.addNotice(fmt.Sprintf("Loop pass %d finished. Next after %s. /loop stop to cancel.", l.passes, l.next.Format(time.DateTime)), "notice")
+		}
+	}
 	if a.state.cancel != nil {
 		a.state.cancel()
 	}
@@ -2176,6 +2204,7 @@ func (a *App) newConversation() {
 }
 
 func (a *App) resetConversationState() {
+	a.stopLoop()
 	a.state.layout.Transcript = nil
 	a.state.layout.ScrollOffset = 0
 	a.state.layout.Usage = ""
@@ -2318,6 +2347,7 @@ func builtinCommandSuggestions() []CommandSuggestion {
 		{Name: "compact", ArgumentHint: "[instructions]", Description: "compact conversation context"},
 		{Name: "exit", Description: "exit Notch"},
 		{Name: "help", Description: "browse available commands"},
+		{Name: "loop", ArgumentHint: "<interval> <task> | status | stop", Description: "repeat a task in this session"},
 		{Name: "model", ArgumentHint: "[refresh]", Description: "select provider and model"},
 		{Name: "models", ArgumentHint: "[refresh]", Description: "select provider and model"},
 		{Name: "new", Description: "start a new conversation"},

@@ -131,3 +131,11 @@ The fullscreen UI currently has no:
 - expand/collapse control for shortened tool output.
 
 It also does not add an interactive session tree. Notch intentionally has no per-command approval prompts; trusted tool execution is automatic. Use `--no-tui` when alternate-screen operation is undesirable.
+
+## Recurring tasks
+
+Type `/loop 15m Check the support queue against the runbook. Verify ticket state before acting and avoid duplicate replies.` in the interactive composer. The first pass starts immediately. Each time the agent finishes, Notch waits the full interval before sending the same text in the same conversation. Use a duration like `30s`, `15m`, or `2h` (minimum `1s`) and a plain text prompt, not another slash command.
+
+Use `/loop status` to see the task and next run, or `/loop stop` to cancel the current loop pass and future passes. Stopping cannot undo actions already taken. A due pass waits for other work or a dialog to finish. Missed passes do not pile up. Only one loop runs at a time. A failed or canceled agent request ends the loop; individual tool errors handled by the model do not. Switching sessions or exiting clears the schedule. Resuming a session does not restart it.
+
+Every pass can spend tokens and use the same tools and credentials as a normal prompt. For production, use a dedicated session with limited permissions. Check the source of truth before each fix or reply: conversation history alone does not guarantee an action happens only once.
