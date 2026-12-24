@@ -346,3 +346,29 @@ func TestStreamMarksCutOffToolArgumentsInvalid(t *testing.T) {
 		t.Fatalf("response = %#v", response)
 	}
 }
+
+func TestRequestImageFollowsParallelToolResults(t *testing.T) {
+	for _, goMode := range []bool{false, true} {
+		wire := makeRequestFor(model.Request{Messages: []model.Message{
+			{Role: "assistant", Content: []model.Block{
+				{Type: "tool_use", ID: "read-1", Name: "read"},
+				{Type: "tool_use", ID: "read-2", Name: "read"},
+			}},
+			{Role: "user", Content: []model.Block{
+				{Type: "tool_result", ToolUseID: "read-1", Text: "Read image.", Image: &model.Image{MIMEType: "image/png", Data: "YWJj"}},
+				{Type: "tool_result", ToolUseID: "read-2", Text: "text only"},
+			}},
+			model.TextMessage("assistant", "Done"),
+		}}, goMode)
+		messages := wire.Messages
+		if len(messages) != 5 || messages[1].Role != "tool" || messages[1].ToolCallID != "read-1" ||
+			messages[2].Role != "tool" || messages[2].ToolCallID != "read-2" || messages[3].Role != "user" || messages[4].Role != "assistant" {
+			t.Fatalf("unexpected message ordering: %+v", messages)
+		}
+		body, err := json.Marshal(messages[3].Content)
+		if err != nil || !strings.Contains(string(body), `{"image_url":{"url":"data:image/png;base64,YWJj"},"type":"image_url"}`) ||
+			!strings.Contains(string(body), "Image from tool call read-1") {
+			t.Fatalf("unexpected image message: %s, %v", body, err)
+		}
+	}
+}

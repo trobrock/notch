@@ -503,3 +503,27 @@ func TestStreamCleansInvalidArgumentsBeforeEncodingRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRequestImageToolResult(t *testing.T) {
+	body, err := json.Marshal(makeRequest(model.Request{Messages: []model.Message{{Role: "user", Content: []model.Block{{
+		Type: "tool_result", ToolUseID: "read-1", Text: "Read image.", Image: &model.Image{MIMEType: "image/png", Data: "YWJj"},
+	}}}}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Input []struct {
+			Type   string
+			Output []map[string]any
+			ID     string `json:"call_id"`
+		}
+	}
+	if err := json.Unmarshal(body, &wire); err != nil {
+		t.Fatal(err)
+	}
+	if len(wire.Input) != 1 || wire.Input[0].Type != "function_call_output" || wire.Input[0].ID != "read-1" ||
+		len(wire.Input[0].Output) != 2 || wire.Input[0].Output[0]["text"] != "Read image." ||
+		wire.Input[0].Output[1]["type"] != "input_image" || wire.Input[0].Output[1]["image_url"] != "data:image/png;base64,YWJj" {
+		t.Fatalf("unexpected image request: %s", body)
+	}
+}

@@ -123,7 +123,7 @@ func checkContext(ctx context.Context) error {
 func NewRead(cwd string) extension.Tool {
 	return extension.Tool{
 		Source: builtinSource,
-		Definition: definition("read", "Read a text file. Use offset and limit for a targeted excerpt. Truncated results include continuation guidance.", objectSchema(map[string]any{
+		Definition: definition("read", "Read a text file or view a PNG, JPEG, or GIF image. Use offset and limit for text only. Truncated text results include continuation guidance.", objectSchema(map[string]any{
 			"path":   stringProperty("File to read."),
 			"offset": map[string]any{"type": "integer", "minimum": 1, "description": "One-based first line to read."},
 			"limit":  map[string]any{"type": "integer", "minimum": 1, "description": "Maximum number of lines to read (default 100)."},
@@ -166,7 +166,11 @@ func NewRead(cwd string) extension.Tool {
 				return extension.ToolResult{}, fmt.Errorf("read %q: not a regular file", path)
 			}
 
-			scanner := bufio.NewScanner(file)
+			reader := bufio.NewReader(file)
+			if kind := readImageType(reader); kind != "" {
+				return readImage(ctx, reader, path, kind)
+			}
+			scanner := bufio.NewScanner(reader)
 			scanner.Buffer(make([]byte, 32*1024), maxLineBytes)
 			var out strings.Builder
 			line, selected := 0, 0
