@@ -493,3 +493,15 @@ func TestStreamMarksCutOffToolArgumentsInvalid(t *testing.T) {
 		t.Fatalf("response = %#v", response)
 	}
 }
+
+func TestRequestImageToolResult(t *testing.T) {
+	body, err := json.Marshal(makeRequest(model.Request{Messages: []model.Message{{Role: "user", Content: []model.Block{{
+		Type: "tool_result", ToolUseID: "read-1", Text: "Read image.", Image: &model.Image{MIMEType: "image/png", Data: "YWJj"},
+	}}}}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `{"content":[{"text":"Read image.","type":"text"},{"source":{"data":"YWJj","media_type":"image/png","type":"base64"},"type":"image"}],"tool_use_id":"read-1","type":"tool_result"}`) {
+		t.Fatalf("unexpected image request: %s", body)
+	}
+}

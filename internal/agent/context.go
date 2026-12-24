@@ -147,6 +147,9 @@ func estimateMessage(message model.Message) int {
 		tokens += estimatedTokens([]byte(block.ToolUseID))
 		tokens += estimatedTokens([]byte(block.Signature))
 		tokens += estimatedTokens(block.Arguments)
+		if block.Image != nil {
+			tokens += 2048
+		}
 	}
 	return tokens
 }
@@ -591,9 +594,8 @@ func cloneMessages(messages []model.Message) []model.Message {
 		out[i].Role = message.Role
 		if message.Content != nil {
 			out[i].Content = make([]model.Block, len(message.Content))
-			copy(out[i].Content, message.Content)
 			for j := range out[i].Content {
-				out[i].Content[j].Arguments = append(json.RawMessage(nil), message.Content[j].Arguments...)
+				out[i].Content[j] = message.Content[j].Clone()
 			}
 		}
 	}

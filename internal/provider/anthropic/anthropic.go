@@ -280,6 +280,14 @@ func makeRequestForMode(req model.Request, oauthMode bool) wireRequest {
 					resultText = "tool execution failed without an error message"
 				}
 				result := map[string]any{"type": "tool_result", "tool_use_id": block.ToolUseID, "content": resultText}
+				if image := block.Image; image != nil {
+					result["content"] = []any{
+						map[string]any{"type": "text", "text": resultText},
+						map[string]any{"type": "image", "source": map[string]any{
+							"type": "base64", "media_type": image.MIMEType, "data": image.Data,
+						}},
+					}
+				}
 				if block.IsError {
 					result["is_error"] = true
 				}

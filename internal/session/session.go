@@ -972,9 +972,8 @@ func cloneMessages(messages []model.Message) []model.Message {
 		cloned[i].Role = message.Role
 		if message.Content != nil {
 			cloned[i].Content = make([]model.Block, len(message.Content))
-			copy(cloned[i].Content, message.Content)
 			for j := range cloned[i].Content {
-				cloned[i].Content[j].Arguments = cloneRaw(message.Content[j].Arguments)
+				cloned[i].Content[j] = message.Content[j].Clone()
 			}
 		}
 	}

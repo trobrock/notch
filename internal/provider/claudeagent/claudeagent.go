@@ -222,7 +222,7 @@ func (p *provider) start(ctx context.Context, req model.Request) (*run, error) {
 	}
 	if err := r.writeJSON(map[string]any{
 		"type": "user", "uuid": newID(), "priority": "next", "parent_tool_use_id": nil, "client_composed": true,
-		"message": map[string]any{"role": "user", "content": initialPrompt(req.Messages)},
+		"message": map[string]any{"role": "user", "content": initialContent(req.Messages)},
 	}); err != nil {
 		r.close()
 		return nil, err
@@ -455,7 +455,11 @@ func (r *run) respondMCPResult(requestID string, messageID any, block model.Bloc
 	if text == "" {
 		text = "Tool completed with no output."
 	}
-	result := map[string]any{"content": []any{map[string]any{"type": "text", "text": text}}}
+	content := []any{map[string]any{"type": "text", "text": text}}
+	if image := block.Image; image != nil {
+		content = append(content, map[string]any{"type": "image", "mimeType": image.MIMEType, "data": image.Data})
+	}
+	result := map[string]any{"content": content}
 	if block.IsError {
 		result["isError"] = true
 	}
@@ -615,6 +619,30 @@ func (r *run) exitError(err error) error {
 		return errors.New("Claude Agent exited before completing the turn")
 	}
 	return fmt.Errorf("Claude Agent: %w", err)
+}
+
+func initialContent(messages []model.Message) any {
+	text := initialPrompt(messages)
+	var content []any
+	for _, message := range messages {
+		for _, block := range message.Content {
+			if image := block.Image; image != nil {
+				if content == nil {
+					content = append(content, map[string]any{"type": "text", "text": text})
+				}
+				content = append(content,
+					map[string]any{"type": "text", "text": "Image from tool call " + block.ToolUseID + ": " + block.Text},
+					map[string]any{"type": "image", "source": map[string]any{
+						"type": "base64", "media_type": image.MIMEType, "data": image.Data,
+					}},
+				)
+			}
+		}
+	}
+	if content == nil {
+		return text
+	}
+	return content
 }
 
 func initialPrompt(messages []model.Message) string {

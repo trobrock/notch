@@ -168,6 +168,22 @@ func makeRequestFor(req model.Request, goMode bool) wireRequest {
 	if req.SystemPrompt != "" {
 		messages = append(messages, wireMessage{Role: "system", Content: req.SystemPrompt})
 	}
+	var images []any
+	flushImages := func() {
+		if len(images) > 0 {
+			messages = append(messages, wireMessage{Role: "user", Content: images})
+			images = nil
+		}
+	}
+	appendToolResult := func(block model.Block) {
+		messages = append(messages, wireMessage{Role: "tool", Content: block.Text, ToolCallID: block.ToolUseID})
+		if image := block.Image; image != nil {
+			images = append(images,
+				map[string]any{"type": "text", "text": "Image from tool call " + block.ToolUseID + ": " + block.Text},
+				map[string]any{"type": "image_url", "image_url": map[string]any{"url": image.DataURL()}},
+			)
+		}
+	}
 	for _, message := range req.Messages {
 		if message.Role == "assistant" {
 			out := wireMessage{Role: "assistant"}
@@ -195,14 +211,16 @@ func makeRequestFor(req model.Request, goMode bool) wireRequest {
 				case "tool_result", "function_call_output":
 					// Tool outputs cannot be represented inside an assistant message.
 					if hasOutput {
+						flushImages()
 						messages = appendAssistant(messages, out)
 						out = wireMessage{Role: "assistant"}
 						hasOutput = false
 					}
-					messages = append(messages, wireMessage{Role: "tool", Content: block.Text, ToolCallID: block.ToolUseID})
+					appendToolResult(block)
 				}
 			}
 			if hasOutput || len(message.Content) == 0 {
+				flushImages()
 				messages = appendAssistant(messages, out)
 			}
 			continue
@@ -216,6 +234,7 @@ func makeRequestFor(req model.Request, goMode bool) wireRequest {
 			if !hasText {
 				return
 			}
+			flushImages()
 			messages = append(messages, wireMessage{Role: message.Role, Content: text.String()})
 			text.Reset()
 			hasText = false
@@ -227,14 +246,16 @@ func makeRequestFor(req model.Request, goMode bool) wireRequest {
 				text.WriteString(block.Text)
 			case "tool_result", "function_call_output":
 				flushText()
-				messages = append(messages, wireMessage{Role: "tool", Content: block.Text, ToolCallID: block.ToolUseID})
+				appendToolResult(block)
 			}
 		}
 		flushText()
 		if len(message.Content) == 0 {
+			flushImages()
 			messages = append(messages, wireMessage{Role: message.Role})
 		}
 	}
+	flushImages()
 
 	tools := make([]wireTool, 0, len(req.Tools))
 	for _, tool := range req.Tools {

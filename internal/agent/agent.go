@@ -774,7 +774,7 @@ func (a *Agent) promptWithStart(ctx context.Context, text string, emit func(Even
 					emit(Event{Type: "delegation_usage", DelegationUsage: &running})
 				}
 				outcomes = append(outcomes, map[string]any{"id": call.ID, "name": call.Name, "is_error": result.IsError, "duration_ms": result.DurationMS})
-				results = append(results, model.Block{Type: "tool_result", ToolUseID: call.ID, Text: result.Content, IsError: result.IsError})
+				results = append(results, model.Block{Type: "tool_result", ToolUseID: call.ID, Text: result.Content, IsError: result.IsError, Image: result.Image})
 			}
 			if len(calls) == 1 {
 				recordToolResult(calls[0], a.executeTool(toolCtx, calls[0], emit))
@@ -1216,6 +1216,8 @@ func (a *Agent) executeTool(ctx context.Context, call model.Block, emit func(Eve
 		result.Content = "tool execution failed without an error message"
 	}
 	result.DurationMS = elapsed
-	emit(Event{Type: "tool_end", DurationMS: elapsed, ToolName: call.Name, ToolCallID: call.ID, Result: &result})
+	eventResult := result
+	eventResult.Image = nil
+	emit(Event{Type: "tool_end", DurationMS: elapsed, ToolName: call.Name, ToolCallID: call.ID, Result: &eventResult})
 	return result
 }

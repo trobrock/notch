@@ -2,6 +2,7 @@ package claudeagent
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,12 +43,16 @@ func TestStreamPausesForNotchToolResult(t *testing.T) {
 read init
 echo '{"type":"control_response","response":{"subtype":"success","request_id":"notch-init","response":{}}}'
 read user
-echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tool-1","name":"mcp__notch__read","input":{"path":"README.md"}}],"usage":{"input_tokens":4,"output_tokens":2}}}'
+echo '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"tool-1","name":"mcp__notch__read","input":{"path":"picture.png"}}],"usage":{"input_tokens":4,"output_tokens":2}}}'
 echo '{"type":"control_request","request_id":"hook-1","request":{"subtype":"hook_callback","callback_id":"notch-pre","input":{"hook_event_name":"PreToolUse","tool_use_id":"tool-1","tool_name":"mcp__notch__read"}}}'
 read hook_response
 echo '{"type":"stream_event","event":{"type":"message_stop"}}'
-echo '{"type":"control_request","request_id":"mcp-1","request":{"subtype":"mcp_message","server_name":"notch","message":{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"read","arguments":{"path":"README.md"}}}}}'
+echo '{"type":"control_request","request_id":"mcp-1","request":{"subtype":"mcp_message","server_name":"notch","message":{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"read","arguments":{"path":"picture.png"}}}}}'
 read mcp_response
+case "$mcp_response" in
+  *'"data":"YWJj","mimeType":"image/png","type":"image"'*) ;;
+  *) echo 'missing image in MCP response' >&2; exit 1 ;;
+esac
 echo '{"type":"assistant","message":{"content":[{"type":"text","text":"done"}],"usage":{"input_tokens":8,"output_tokens":3}}}'
 echo '{"type":"result","subtype":"success","result":"done","usage":{"input_tokens":8,"output_tokens":3},"stop_reason":"end_turn"}'
 `)
@@ -68,7 +73,7 @@ echo '{"type":"result","subtype":"success","result":"done","usage":{"input_token
 	}
 	request.Messages = append(request.Messages,
 		model.Message{Role: "assistant", Content: first.Content},
-		model.Message{Role: "user", Content: []model.Block{{Type: "tool_result", ToolUseID: "tool-1", Text: "file text"}}},
+		model.Message{Role: "user", Content: []model.Block{{Type: "tool_result", ToolUseID: "tool-1", Text: "Read image.", Image: &model.Image{MIMEType: "image/png", Data: "YWJj"}}}},
 	)
 	second, err := p.Stream(context.Background(), request, func(model.StreamEvent) {})
 	if err != nil {
@@ -159,4 +164,19 @@ func writeFakeClaude(t *testing.T, body string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestInitialContentReplaysImage(t *testing.T) {
+	body, err := json.Marshal(initialContent([]model.Message{
+		model.TextMessage("user", "Read the screenshot"),
+		{Role: "user", Content: []model.Block{{Type: "tool_result", ToolUseID: "read-1", Text: "Read image.",
+			Image: &model.Image{MIMEType: "image/png", Data: "YWJj"}}}},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `{"source":{"data":"YWJj","media_type":"image/png","type":"base64"},"type":"image"}`) ||
+		!strings.Contains(string(body), "Image from tool call read-1") {
+		t.Fatalf("unexpected replay content: %s", body)
+	}
 }

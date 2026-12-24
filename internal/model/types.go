@@ -16,6 +16,25 @@ type Block struct {
 	ToolUseID string          `json:"tool_use_id,omitempty"`
 	Signature string          `json:"signature,omitempty"`
 	IsError   bool            `json:"is_error,omitempty"`
+	Image     *Image          `json:"image,omitempty"`
+}
+
+func (b Block) Clone() Block {
+	b.Arguments = append(json.RawMessage(nil), b.Arguments...)
+	if b.Image != nil {
+		image := *b.Image
+		b.Image = &image
+	}
+	return b
+}
+
+type Image struct {
+	MIMEType string `json:"mime_type"`
+	Data     string `json:"data"`
+}
+
+func (i Image) DataURL() string {
+	return "data:" + i.MIMEType + ";base64," + i.Data
 }
 
 type Message struct {
@@ -66,9 +85,8 @@ func CleanMessages(messages []Message) ([]Message, int) {
 			continue
 		}
 		cleaned[i].Content = make([]Block, len(message.Content))
-		copy(cleaned[i].Content, message.Content)
 		for j := range cleaned[i].Content {
-			cleaned[i].Content[j].Arguments = append(json.RawMessage(nil), message.Content[j].Arguments...)
+			cleaned[i].Content[j] = message.Content[j].Clone()
 		}
 		invalid += NormalizeToolCallArguments(cleaned[i].Content)
 	}

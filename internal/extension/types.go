@@ -50,6 +50,7 @@ func validUTF8Suffix(value string, limit int) int {
 type ToolResult struct {
 	DurationMS int64          `json:"duration_ms,omitempty"`
 	Content    string         `json:"content"`
+	Image      *model.Image   `json:"-"`
 	IsError    bool           `json:"is_error,omitempty"`
 	Details    map[string]any `json:"details,omitempty"`
 }

@@ -229,11 +229,16 @@ func makeRequest(req model.Request) wireRequest {
 				}{"function_call", block.Signature, block.ID, block.Name, arguments})
 			case "tool_result", "function_call_output":
 				flushText()
-				input = append(input, struct {
-					Type   string `json:"type"`
-					CallID string `json:"call_id"`
-					Output string `json:"output"`
-				}{"function_call_output", block.ToolUseID, block.Text})
+				var output any = block.Text
+				if image := block.Image; image != nil {
+					output = []any{
+						map[string]any{"type": "input_text", "text": block.Text},
+						map[string]any{"type": "input_image", "image_url": image.DataURL(), "detail": "auto"},
+					}
+				}
+				input = append(input, map[string]any{
+					"type": "function_call_output", "call_id": block.ToolUseID, "output": output,
+				})
 			}
 		}
 		flushText()
